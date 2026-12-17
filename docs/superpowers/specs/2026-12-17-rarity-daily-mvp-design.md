@@ -1,7 +1,7 @@
 # Rarity Daily (working title) — MVP design
 
 Date: 2026-12-17
-Status: draft for approval
+Status: approved 2026-12-17
 Background research: `reports/Krillion game mechanics teardown.md` and `research_notes/Krillion game mechanics teardown/`
 
 ## 1. Intent
@@ -13,7 +13,7 @@ The game is for **well-read people, not a "Russia-only" quiz**. Questions cover 
 ## 2. Goals, non-goals, anti-goals
 
 **Goals (MVP)**
-- A free daily round: 7 questions × 25 seconds, rarity-scored, the same for everyone, resetting at midnight Moscow time.
+- A free daily round: 7 questions × 25 seconds, rarity-scored, the same for everyone, resetting at midnight Astana time (UTC+5).
 - A results screen that makes the round feel shared: score, percentile, score chart, "N players gave this answer", the full answer reveal after finishing, and share text.
 - Local stats: streak, games played, average, best score, and streak-milestone unlock slots.
 - One free practice round (Krillion's free "Endless Dive #1" equivalent).
@@ -101,7 +101,7 @@ In order:
 ### 5.3 Logbook, streaks and settings
 
 - **Logbook (this device only):** streak, best streak, played, average, best score.
-  - A streak counts consecutive daily rounds by Moscow date. The practice round never counts.
+  - A streak counts consecutive daily rounds by Astana date (UTC+5). The practice round never counts.
 - **Unlock slots:** milestone unlocks at streaks of 5, 14, 30, 60, 100 and 150. Each slot is a cosmetic item whose art comes from the branding team. The MVP ships with placeholder badges and the unlock logic.
 - **Settings:**
   - "Did you mean" corrections, on by default
@@ -194,7 +194,7 @@ At play time, the server:
   - Answer lists and counts are served **only to runs that have finished** that day.
 - **Stored:** questions, answers and keys; scheduled days; per-answer pick counts per day; finished-run scores per day (device ID, score, receipts) for the chart; reports and suggestions; round ratings. No names, emails or phones. IPs are stored only as salted hashes for rate limiting.
 - **Rate limiting** per device and per IP hash on guesses.
-- **The day** switches at 00:00 Moscow time (UTC+3, no daylight saving).
+- **The day** switches at 00:00 Astana time (UTC+5, timezone `Asia/Almaty`, no daylight saving; team decision). That is 22:00 in Moscow and 19:00 UTC.
 - **Capacity target (my call):** **50,000 players a day on one VPS**. That means a midnight spike of up to ~500 guesses per second, verified by a load test before launch. To get there:
   - today's questions and answer keys are held in memory
   - pick counts and rate-limit counters go up in memory and are written to Postgres in batches every few seconds
