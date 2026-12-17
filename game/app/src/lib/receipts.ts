@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { secret } from "./secrets";
 
-export type Receipt = { day: number; runId: string; q: number; answerId: number | null; points: number };
+export type Receipt = { day: number; runId: string; deviceId: string; q: number; answerId: number | null; points: number };
 export type OpenToken = { day: number; runId: string; deviceId: string; q: number; deadline: number };
 
 function mac(body: string): Buffer {
@@ -34,15 +34,15 @@ const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInt
 const isStr = (v: unknown): v is string => typeof v === "string";
 
 export function signReceipt(r: Receipt): string {
-  return sign({ day: r.day, runId: r.runId, q: r.q, answerId: r.answerId, points: r.points }, "r");
+  return sign({ day: r.day, runId: r.runId, deviceId: r.deviceId, q: r.q, answerId: r.answerId, points: r.points }, "r");
 }
 
 export function verifyReceipt(t: string): Receipt | null {
   const o = verify(t, "r");
   if (!o) return null;
-  if (!isInt(o.day) || !isStr(o.runId) || !isInt(o.q) || !isInt(o.points)) return null;
+  if (!isInt(o.day) || !isStr(o.runId) || !isStr(o.deviceId) || !isInt(o.q) || !isInt(o.points)) return null;
   if (o.answerId !== null && !isInt(o.answerId)) return null;
-  return { day: o.day, runId: o.runId, q: o.q, answerId: o.answerId as number | null, points: o.points };
+  return { day: o.day, runId: o.runId, deviceId: o.deviceId, q: o.q, answerId: o.answerId as number | null, points: o.points };
 }
 
 export function signOpen(o: OpenToken): string {

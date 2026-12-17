@@ -33,7 +33,7 @@ export async function POST(req: Request): Promise<Response> {
 
   const closed = (): Outcome => ({
     status: "closed",
-    receipt: signReceipt({ day: token.day, runId: token.runId, q: token.q, answerId: null, points: 0 }),
+    receipt: signReceipt({ day: token.day, runId: token.runId, deviceId: token.deviceId, q: token.q, answerId: null, points: 0 }),
   });
 
   // No await between the first-receipt lookup and its store: matching is synchronous.
@@ -51,7 +51,7 @@ export async function POST(req: Request): Promise<Response> {
     seen.matched = true;
     seen.answerId = m.answer.id;
     const points = LEVEL_POINTS[m.answer.level];
-    const receipt = signReceipt({ day: token.day, runId: token.runId, q: token.q, answerId: m.answer.id, points });
+    const receipt = signReceipt({ day: token.day, runId: token.runId, deviceId: token.deviceId, q: token.q, answerId: m.answer.id, points });
     return {
       value: { status: "accepted", canonical: m.answer.canonical, level: m.answer.level, points, receipt },
       lock: true,

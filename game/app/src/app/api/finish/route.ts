@@ -10,13 +10,13 @@ export async function POST(req: Request): Promise<Response> {
   if (isResponse(b)) return b;
   if (!dayIsOpen(b.day)) return json(409, { error: "day_over" });
 
-  // Exactly one valid receipt per slot 0..6, all for this day and run.
+  // Exactly one valid receipt per slot 0..6, all for this day, run and device.
   const perQ: number[] = Array(7).fill(0);
   const answerIds: number[] = Array(7).fill(0); // 0 = no answer (ids start at 1)
   const seen = new Set<number>();
   for (const t of b.receipts) {
     const r = verifyReceipt(t);
-    if (!r || r.day !== b.day || r.runId !== b.runId || r.q < 0 || r.q > 6 || seen.has(r.q)) return badRequest();
+    if (!r || r.day !== b.day || r.runId !== b.runId || r.deviceId !== b.deviceId || r.q < 0 || r.q > 6 || seen.has(r.q)) return badRequest();
     seen.add(r.q);
     perQ[r.q] = r.points;
     answerIds[r.q] = r.answerId ?? 0;

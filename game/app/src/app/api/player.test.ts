@@ -369,6 +369,14 @@ describe("finish", () => {
     expect(wrongDay.status).toBe(400);
   });
 
+  it("the same receipts under a second deviceId are a 400, not an uncounted finish", async () => {
+    const a = newPlayer();
+    const receipts = await playAll(a);
+    const res = await post(finishPOST, { day: 1, runId: a.runId, deviceId: uuid(), receipts }).then(j);
+    expect(res.status).toBe(400);
+    expect((await finish(a, receipts)).body.counted).toBe(true);
+  });
+
   it("an open token is not a receipt", async () => {
     const a = newPlayer();
     const tokens: string[] = [];

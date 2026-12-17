@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { signOpen, signReceipt, verifyOpen, verifyReceipt, type Receipt } from "./receipts";
 
 process.env.RECEIPT_SECRET = "test-secret";
-const r: Receipt = { day: 3, runId: "run-1", q: 2, answerId: 17, points: 60 };
+const r: Receipt = { day: 3, runId: "run-1", deviceId: "dev-1", q: 2, answerId: 17, points: 60 };
 
 describe("receipts", () => {
   it("round-trips, including a null answer", () => {
@@ -16,6 +16,9 @@ describe("receipts", () => {
     const [, mac] = t.split(".");
     const forged = Buffer.from(JSON.stringify({ ...r, points: 100 })).toString("base64url");
     expect(verifyReceipt(`${forged}.${mac}`)).toBeNull();
+  });
+  it("rejects a receipt token that lacks deviceId", () => {
+    expect(verifyReceipt(signReceipt({ ...r, deviceId: undefined as unknown as string }))).toBeNull();
   });
   it("returns null (never throws) on garbage", () => {
     for (const g of ["", "abc", "a.b", "a.b.c", ".", "💥.💥", "x".repeat(5000), null as unknown as string]) {
