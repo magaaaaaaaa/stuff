@@ -105,21 +105,45 @@ describe("ipKey", () => {
 });
 
 describe("pruning cost", () => {
-  it("inserting with >10k live entries does not scan the maps", () => {
-    for (let i = 0; i < 10_500; i++) {
-      firstDeadline(`big${i}`, 0, i);
-      rateLimit(`bigk${i}`, 1, 60_000);
+  function countVisited(fn: () => void): number {
+    const orig = Map.prototype[Symbol.iterator];
+    let visited = 0;
+    const spy = vi.spyOn(Map.prototype, Symbol.iterator).mockImplementation(function (this: Map<unknown, unknown>) {
+      const it = orig.call(this);
+      return {
+        next() {
+          visited++;
+          return it.next();
+        },
+        [Symbol.iterator]() {
+          return this;
+        },
+      } as ReturnType<typeof orig>;
+    });
+    try {
+      fn();
+    } finally {
+      spy.mockRestore();
     }
-    const iter = vi.spyOn(Map.prototype, Symbol.iterator);
-    for (let i = 0; i < 50; i++) {
-      firstDeadline(`more${i}`, 0, i);
-      rateLimit(`morek${i}`, 1, 60_000);
-    }
-    const scans = iter.mock.calls.length;
-    iter.mockRestore();
-    // at most one throttled window sweep plus cheap front-of-queue checks, never one per insert
-    expect(scans).toBeLessThan(60);
+    return visited;
+  }
+
+  it("firstDeadline inserts with >10k live entries visit only a handful of entries", () => {
+    for (let i = 0; i < 10_500; i++) firstDeadline(`big${i}`, 0, i);
+    const visited = countVisited(() => {
+      for (let i = 0; i < 50; i++) firstDeadline(`more${i}`, 0, i);
+    });
+    expect(visited).toBeLessThan(200); // ~1-2 per insert, vs 50 * 10k for a full scan
   });
+
+  it("rateLimit inserts with >10k live keys do not scan per insert", () => {
+    for (let i = 0; i < 10_500; i++) rateLimit(`bigk${i}`, 1, 60_000);
+    const visited = countVisited(() => {
+      for (let i = 0; i < 50; i++) rateLimit(`morek${i}`, 1, 60_000);
+    });
+    expect(visited).toBeLessThan(11_000 + 200); // at most one throttled sweep, never one per insert
+  });
+
   it("expired deadlines are evicted from the front and still treated as absent", () => {
     vi.useFakeTimers();
     firstDeadline("old", 0, 1);
