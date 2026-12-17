@@ -11,17 +11,26 @@
  *    normalize(latinToCyrillic(normalized)) and normalize(layoutSwap(raw)).
  *    The layout swap reads the RAW guess because normalize deletes keys that
  *    carry Cyrillic letters on ЙЦУКЕН ( [ ] ; ' , . ` ).
- *  - Exact pass: any candidate equal to a key. If several answers are hit
- *    (shared key, or different candidates), the lowest-points answer wins;
- *    ties go to the lowest id.
+ *  - Exact pass (R8): the literal normalised guess first; only if it hits
+ *    nothing, the transliteration / layout-swap candidates. If several answers
+ *    are hit (shared key, or different conversions), the lowest-points answer
+ *    wins; ties go to the lowest id.
  *  - Typo pass (only if nothing matched exactly), restricted Damerau-
- *    Levenshtein. Each candidate's allowance comes from its own letter count
- *    (normalised string, whitespace excluded): 1-4 -> 0, 5-8 -> 1, 9+ -> 2.
- *    A deep/gem target key allows at most 1, and 0 if the key has <= 6
- *    letters. The global minimum distance over all candidates and keys wins,
- *    and it is a correction only if exactly one answer id sits at that
- *    minimum. A key shared by two answers therefore never yields a correction
- *    (approval blocks such collisions anyway, see findKeyConflicts).
+ *    Levenshtein. allow(n) = 0 for 1-4 letters, 1 for 5-8, 2 for 9+ (letters =
+ *    code points of the normalised string, whitespace excluded).
+ *    R7: for a (candidate, key) pair the base allowance is
+ *      min(allow(guessLetters), allow(keyLetters)),
+ *    guessLetters = min(letters of the normalised guess, letters of the
+ *    candidate), so neither padding the guess nor a lengthening
+ *    transliteration ("xxxx" -> "кскскскс") buys typos.
+ *    R6: the minimum distance and the answer ids at it are taken over ALL
+ *    pairs within their base allowance, across candidates. It is a correction
+ *    only if exactly one answer id sits at the minimum AND, for some key of
+ *    that answer at the minimum, the level cap allows that distance (deep/gem
+ *    key: at most 1, and 0 if the key has <= 6 letters). So an answer that its
+ *    cap excludes still makes a tie ambiguous, and a key shared by two answers
+ *    never yields a correction (approval blocks such collisions anyway, see
+ *    findKeyConflicts).
  */
 import { LEVEL_POINTS, type Level } from "../scoring";
 import { boundedOsa, codePoints } from "./distance";
@@ -42,7 +51,7 @@ type KeyEntry = {
   chars: Int32Array;
   letters: number;
   answer: AnswerInfo;
-  /** Most typos this key may absorb from its own side (level cap). */
+  /** Most typos a correction to this key may contain because of its level (R6). */
   cap: number;
 };
 
@@ -72,8 +81,8 @@ function prefer(a: AnswerInfo, b: AnswerInfo): AnswerInfo {
   return a.id <= b.id ? a : b;
 }
 
-/** Typos a guess of this many letters may contain. */
-function guessAllowance(letters: number): number {
+/** Typos a string of this many letters may contain or absorb (allow() above). */
+function allowance(letters: number): number {
   if (letters <= 4) return 0;
   if (letters <= 8) return 1;
   return 2;
@@ -148,43 +157,49 @@ export function match(index: QuestionIndex, guess: string): MatchResult {
   const { exact, buckets } = data(index);
   const candidates = candidatesFor(guess, normalized);
 
-  let exactHit: AnswerInfo | undefined;
-  for (const c of candidates) {
-    const hit = exact.get(c);
-    if (hit) exactHit = exactHit ? prefer(exactHit, hit) : hit;
+  const literal = exact.get(normalized);
+  if (literal) return { kind: "exact", answer: literal };
+  let converted: AnswerInfo | undefined;
+  for (let i = 1; i < candidates.length; i++) {
+    const hit = exact.get(candidates[i]);
+    if (hit) converted = converted ? prefer(converted, hit) : hit;
   }
-  if (exactHit) return { kind: "exact", answer: exactHit };
+  if (converted) return { kind: "exact", answer: converted };
 
+  const guessLetters = letterCount(normalized);
   let best = Infinity;
-  let bestAnswer: AnswerInfo | undefined;
-  let ambiguous = false;
+  // Answers with some pair at `best`, and those whose cap allows `best` for some such pair.
+  const atBest = new Map<number, AnswerInfo>();
+  const allowedAtBest = new Set<number>();
   for (const c of candidates) {
     const letters = letterCount(c);
-    const allowance = guessAllowance(letters);
-    if (allowance === 0) continue;
+    const guessAllow = allowance(Math.min(guessLetters, letters));
+    if (guessAllow === 0) continue;
     const chars = codePoints(c);
-    // An edit changes the letter count by at most 1, so keys whose letter
-    // count differs by more than the allowance can never be within it.
-    for (let len = letters - allowance; len <= letters + allowance; len++) {
+    // An edit changes the letter count by at most 1, and no pair's allowance
+    // exceeds guessAllow, so keys outside this window can never be in range.
+    for (let len = letters - guessAllow; len <= letters + guessAllow; len++) {
       const bucket = buckets.get(len);
       if (!bucket) continue;
+      const base = Math.min(guessAllow, allowance(len));
+      if (base === 0) continue;
       for (const e of bucket) {
-        const limit = Math.min(allowance, e.cap, best);
-        if (limit === 0) continue;
+        const limit = Math.min(base, best);
         const d = boundedOsa(chars, e.chars, limit);
         if (d > limit) continue;
         if (d < best) {
           best = d;
-          bestAnswer = e.answer;
-          ambiguous = false;
-        } else if (bestAnswer && e.answer.id !== bestAnswer.id) {
-          ambiguous = true;
+          atBest.clear();
+          allowedAtBest.clear();
         }
+        atBest.set(e.answer.id, e.answer);
+        if (d <= e.cap) allowedAtBest.add(e.answer.id);
       }
     }
   }
-  if (!bestAnswer || ambiguous) return REJECT;
-  return { kind: "correction", answer: bestAnswer };
+  if (atBest.size !== 1) return REJECT;
+  const [[id, answer]] = atBest;
+  return allowedAtBest.has(id) ? { kind: "correction", answer } : REJECT;
 }
 
 export type KeyConflict = { a: number; b: number; keyA: string; keyB: string; distance: 0 | 1 };

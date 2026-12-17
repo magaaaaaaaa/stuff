@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { damerauLevenshtein } from "./distance";
+import { hasLatin, letterCount, normalize } from "./normalize";
+import { latinToCyrillic, layoutSwap } from "./translit";
 import {
   buildIndex,
   findKeyConflicts,
@@ -307,41 +309,95 @@ describe("findKeyConflicts", () => {
   });
 });
 
-describe("match: bucketing and pruning never change the outcome", () => {
-  /** Brute force over every key with exact distances; same rules, no shortcuts. */
-  function bruteForce(answers: AnswerInfo[], keys: Record<number, string[]>, guess: string): string {
-    const n = guess.normalize("NFC").toLowerCase().replace(/ё/g, "е").trim();
-    const pts = { obvious: 10, solid: 30, rare: 60, deep: 85, gem: 100 } as const;
-    const all = answers.flatMap((a) => (keys[a.id] ?? []).map((k) => ({ k, a })));
-    const hits = all.filter((e) => e.k === n).map((e) => e.a);
-    if (hits.length) {
-      hits.sort((x, y) => pts[x.level] - pts[y.level] || x.id - y.id);
-      return `exact:${hits[0].id}`;
-    }
-    const letters = [...n.replace(/ /g, "")].length;
-    const allow = letters <= 4 ? 0 : letters <= 8 ? 1 : 2;
-    let best = Infinity;
-    const ids = new Set<number>();
-    for (const { k, a } of all) {
-      const kl = [...k.replace(/ /g, "")].length;
-      const cap = a.level === "deep" || a.level === "gem" ? (kl <= 6 ? 0 : 1) : Infinity;
-      const d = damerauLevenshtein(n, k, 50);
-      if (d > Math.min(allow, cap)) continue;
-      if (d < best) {
-        best = d;
-        ids.clear();
+describe("match: review fixes (R6, R7, R8)", () => {
+  it("R6: an answer excluded by its deep/gem cap still counts towards ambiguity", () => {
+    const deep: AnswerInfo = { id: 1, canonical: "Абвгдеж", level: "deep" };
+    const gem: AnswerInfo = { id: 2, canonical: "Абвгде", level: "gem" };
+    const ix = buildIndex([deep, gem], { 1: ["абвгдеж"], 2: ["абвгде"] });
+    expect(match(ix, "абвгдеи").kind).toBe("reject"); // 1 from both; gem's cap is 0
+    // Without the gem answer the same guess is a correction.
+    expect(match(buildIndex([deep], { 1: ["абвгдеж"] }), "абвгдеи")).toEqual({ kind: "correction", answer: deep });
+  });
+  it("R7: padding a guess buys no typos against a short key", () => {
+    const peru: AnswerInfo = { id: 1, canonical: "Перу", level: "rare" };
+    expect(match(buildIndex([peru], { 1: ["перу"] }), "перун").kind).toBe("reject");
+    const del: AnswerInfo = { id: 2, canonical: "Делавэр", level: "rare" };
+    expect(match(buildIndex([del], { 2: ["делавэр"] }), "делавэрии").kind).toBe("reject"); // 7-letter key → 1
+    // With the 9-letter form "делавэром" listed, "делавэрии" is 2 substitutions from an
+    // equally long key, which R7 allows.
+    expect(match(idx, "делавэрии")).toEqual({ kind: "correction", answer: STATES[1] });
+  });
+  it("R7: transliteration that lengthens the guess buys no typos", () => {
+    const a: AnswerInfo = { id: 1, canonical: "Кскскска", level: "rare" };
+    expect(match(buildIndex([a], { 1: ["кскскска"] }), "xxxx").kind).toBe("reject"); // → "кскскскс"
+  });
+  it("R7: the key's own letter count also limits typos", () => {
+    const a: AnswerInfo = { id: 1, canonical: "Огайо", level: "solid" };
+    const ix = buildIndex([a], { 1: ["огайо"] });
+    expect(match(ix, "огайоии").kind).toBe("reject"); // 7 letters → 1, key 5 → 1; distance 2
+    expect(match(ix, "огайои")).toEqual({ kind: "correction", answer: a });
+  });
+  it("R8: the literal guess wins an exact hit over its transliteration", () => {
+    const latin: AnswerInfo = { id: 1, canonical: "Wi-Fi", level: "rare" };
+    const cyr: AnswerInfo = { id: 2, canonical: "Ви Фи", level: "obvious" };
+    const ix = buildIndex([latin, cyr], { 1: ["wi fi"], 2: ["ви фи"] });
+    expect(match(ix, "Wi-Fi")).toEqual({ kind: "exact", answer: latin });
+    expect(match(ix, "ви-фи")).toEqual({ kind: "exact", answer: cyr });
+    // Without a literal hit, the transliteration is still tried.
+    expect(match(buildIndex([cyr], { 2: ["ви фи"] }), "Wi-Fi")).toEqual({ kind: "exact", answer: cyr });
+  });
+});
+
+describe("match: agrees with a brute-force reference (no buckets, no pruning)", () => {
+  const PTS = { obvious: 10, solid: 30, rare: 60, deep: 85, gem: 100 } as const;
+  const allow = (letters: number) => (letters <= 4 ? 0 : letters <= 8 ? 1 : 2);
+
+  /** The rules written out directly, with exact distances over every key. */
+  function bruteForce(answers: AnswerInfo[], keys: Record<number, string[]>, raw: string): string {
+    if (raw.length > 80) return "reject";
+    const n = normalize(raw);
+    if (n === "") return "reject";
+    const cands = [n];
+    if (hasLatin(raw)) cands.push(normalize(latinToCyrillic(n)), normalize(layoutSwap(raw)));
+    const all = answers.flatMap((a) => (keys[a.id] ?? []).map((k) => ({ k: normalize(k), a })));
+    const lowest = (hits: AnswerInfo[]) =>
+      [...hits].sort((x, y) => PTS[x.level] - PTS[y.level] || x.id - y.id)[0];
+    // R8: literal first, then the conversions.
+    const literal = all.filter((e) => e.k === n).map((e) => e.a);
+    if (literal.length) return `exact:${lowest(literal).id}`;
+    const converted = all.filter((e) => e.k !== "" && cands.slice(1).includes(e.k)).map((e) => e.a);
+    if (converted.length) return `exact:${lowest(converted).id}`;
+    // R6 + R7.
+    const hits: { d: number; id: number; ok: boolean }[] = [];
+    for (const c of cands) {
+      if (c === "") continue;
+      const gl = Math.min(letterCount(n), letterCount(c));
+      for (const { k, a } of all) {
+        if (k === "") continue;
+        const kl = letterCount(k);
+        const base = Math.min(allow(gl), allow(kl));
+        const d = damerauLevenshtein(c, k, 50);
+        if (d > base) continue;
+        const cap = a.level === "deep" || a.level === "gem" ? (kl <= 6 ? 0 : 1) : Infinity;
+        hits.push({ d, id: a.id, ok: d <= cap });
       }
-      if (d === best) ids.add(a.id);
     }
-    return ids.size === 1 ? `correction:${[...ids][0]}` : "reject";
+    if (!hits.length) return "reject";
+    const min = Math.min(...hits.map((h) => h.d));
+    const atMin = hits.filter((h) => h.d === min);
+    const ids = new Set(atMin.map((h) => h.id));
+    if (ids.size !== 1) return "reject";
+    return atMin.some((h) => h.ok) ? `correction:${atMin[0].id}` : "reject";
   }
 
-  it("agrees with brute force on random Cyrillic guesses", () => {
+  it("on random guesses: Cyrillic, layout-swapped Latin and mixed homoglyphs", () => {
     let seed = 777;
     const rnd = (n: number) => {
       seed = (seed * 48271) % 2147483647;
       return Math.floor((seed / 2147483647) * n);
     };
+    const toQwerty = new Map<string, string>();
+    for (const ch of "qwertyuiop[]asdfghjkl;'zxcvbnm,.") toQwerty.set(layoutSwap(ch), ch);
     const alphabet = [..."аеиоклмнрст "];
     const levels = ["obvious", "solid", "rare", "deep", "gem"] as const;
     const mutate = (s: string) => {
@@ -356,25 +412,53 @@ describe("match: bucketing and pruning never change the outcome", () => {
       }
       return c.join("").replace(/ +/g, " ").trim();
     };
+    const latinize = (s: string) => {
+      const mode = rnd(6);
+      if (mode <= 1) return [...s].map((ch) => toQwerty.get(ch) ?? ch).join(""); // wrong layout
+      if (mode === 2) return s.replace(/[аеокс]/, (ch) => ({ а: "a", е: "e", о: "o", к: "k", с: "c" })[ch]!);
+      return s;
+    };
     const word = () =>
       Array.from({ length: 3 + rnd(9) }, () => alphabet[rnd(alphabet.length - 1)]).join("");
+    let corrections = 0;
+    let exacts = 0;
     for (let round = 0; round < 40; round++) {
       const answers: AnswerInfo[] = Array.from({ length: 12 }, (_, i) => ({
         id: i + 1,
         canonical: `a${i}`,
         level: levels[rnd(5)],
       }));
+      // A third of the keys are one edit from an earlier key (often another answer's),
+      // so near-ties across answers, including capped deep/gem ones, are common.
       const keys: Record<number, string[]> = {};
-      for (const a of answers) keys[a.id] = Array.from({ length: 1 + rnd(3) }, word);
+      const made: string[] = [];
+      const oneEdit = (k: string) => {
+        const c = [...k];
+        const p = rnd(c.length);
+        if (rnd(2)) c[p] = alphabet[rnd(alphabet.length - 1)];
+        else c.splice(p, 0, alphabet[rnd(alphabet.length - 1)]);
+        return c.join("");
+      };
+      for (const a of answers) {
+        keys[a.id] = Array.from({ length: 1 + rnd(3) }, () => {
+          const k = made.length && rnd(3) === 0 ? oneEdit(made[rnd(made.length)]) : word();
+          made.push(k);
+          return k;
+        });
+      }
       const ix = buildIndex(answers, keys);
       const pool = Object.values(keys).flat();
       for (let g = 0; g < 100; g++) {
-        const guess = mutate(pool[rnd(pool.length)]);
-        if (guess === "") continue;
+        const guess = latinize(mutate(pool[rnd(pool.length)]));
         const r = match(ix, guess);
         const got = r.kind === "reject" ? "reject" : `${r.kind}:${r.answer.id}`;
-        expect(got, guess).toBe(bruteForce(answers, keys, guess));
+        if (r.kind === "correction") corrections++;
+        if (r.kind === "exact") exacts++;
+        expect(got, JSON.stringify(guess)).toBe(bruteForce(answers, keys, guess));
       }
     }
+    // The sample must actually exercise both outcomes.
+    expect(corrections).toBeGreaterThan(200);
+    expect(exacts).toBeGreaterThan(200);
   });
 });
