@@ -8,7 +8,6 @@ import { normalize } from "@/lib/match/normalize";
 import type { Level } from "@/lib/scoring";
 import { getDay, invalidateDay } from "@/server/daycache";
 import { SidecarError, type KeyAnswer } from "@/server/sidecar";
-import type { ExploitHits } from "./exploit";
 
 let sidecarDown = false;
 vi.mock("@/server/sidecar", async (orig) => {
@@ -30,10 +29,11 @@ vi.mock("@/server/sidecar", async (orig) => {
   };
 });
 
-let hits: ExploitHits = { corrections: [], exacts: [] };
-vi.mock("./exploit", async (orig) => {
-  const actual = await orig<typeof import("./exploit")>();
-  return { ...actual, exploitHits: async () => hits };
+// Real exploitHits, but a controllable probe list instead of the shared file.
+let probes: string[] = [];
+vi.mock("@/lib/match/exploit", async (orig) => {
+  const actual = await orig<typeof import("@/lib/match/exploit")>();
+  return { ...actual, loadProbes: () => probes };
 });
 
 const { importDrafts } = await import("./import");
@@ -65,7 +65,7 @@ beforeAll(async () => {
 afterAll(() => close());
 beforeEach(() => {
   resetLoginLimit();
-  hits = { corrections: [], exacts: [] };
+  probes = [];
   sidecarDown = false;
 });
 
@@ -197,18 +197,28 @@ describe("approveQuestion", () => {
 
   it("blocks on exploit corrections and on unacknowledged exact hits", async () => {
     const id = await makeQuestion();
-    const aid = (await getQuestion(id))!.answers[0].id;
-    hits = { corrections: [{ probe: "иван", answerId: aid, canonical: "Калифорния", level: "obvious" }], exacts: [] };
+    probes = ["Айава"]; // one typo from the rare answer "Айова"
     let r = await approveQuestion(id, { now: TODAY2 });
-    expect(!r.ok && r.errors.join("|")).toContain("«иван»");
+    expect(!r.ok && r.errors.join("|")).toContain("«Айава»");
+    expect(!r.ok && r.errors.join("|")).toContain("«Айова»");
 
-    const exact = { probe: "россия", answerId: aid, canonical: "Калифорния", level: "obvious" as Level };
-    hits = { corrections: [], exacts: [exact] };
+    probes = ["Айова", "Техас"]; // exact on a 60+ answer blocks; a 30-point answer does not
+    const exact = { probe: "Айова", canonical: "Айова", points: 60, kind: "exact" };
     r = await approveQuestion(id, { now: TODAY2 });
     expect(r.ok).toBe(false);
     expect(!r.ok && r.pendingExacts).toEqual([exact]);
-    r = await approveQuestion(id, { now: TODAY2, acknowledged: [{ probe: "россия", answerId: aid }] });
+    r = await approveQuestion(id, { now: TODAY2, acknowledged: [{ probe: "Айова", canonical: "Другое" }] });
+    expect(r.ok).toBe(false);
+    r = await approveQuestion(id, { now: TODAY2, acknowledged: [{ probe: "Айова", canonical: "Айова" }] });
     expect(r.ok).toBe(true);
+  });
+
+  it("an acknowledged exact hit does not excuse a correction hit", async () => {
+    const id = await makeQuestion();
+    probes = ["Айова", "Айава"];
+    const r = await approveQuestion(id, { now: TODAY2, acknowledged: [{ probe: "Айова", canonical: "Айова" }] });
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.errors.join("|")).toContain("«Айава»");
   });
 
   it("copy-on-write: a past slot keeps the old version, a future slot follows the new one", async () => {

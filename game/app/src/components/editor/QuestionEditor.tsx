@@ -26,8 +26,11 @@ type Loaded = {
   version: { id: number; version: number; approved: boolean } | null;
   answers: { id: number; canonical: string; aliases: string[]; level: Level; gemNote: string | null; surnameAlone: boolean }[];
 };
-type Hit = { probe: string; answerId: number; canonical: string };
+type Hit = { probe: string; canonical: string; points: number };
 type TestOut = { result: { kind: "exact" | "correction" | "reject"; answer?: { canonical: string } }; points: number };
+
+/** Identity of an exact hit: acknowledgements are matched by (probe, canonical). */
+const ackKey = (h: Hit): string => `${h.probe}\u0000${h.canonical}`;
 
 let nextKey = 1;
 const t = editorT.question;
@@ -107,7 +110,7 @@ export function QuestionEditor({ id }: { id: number }) {
     setWarnings([]);
     setPending([]);
     if (await save()) {
-      const acknowledged = pending.filter((h) => ticked.has(`${h.answerId}\u0000${h.probe}`)).map((h) => ({ probe: h.probe, answerId: h.answerId }));
+      const acknowledged = pending.filter((h) => ticked.has(ackKey(h))).map((h) => ({ probe: h.probe, canonical: h.canonical }));
       const r = await editorFetch<{ ok: boolean; versionId?: number; errors?: string[]; warnings?: string[]; pendingExacts?: Hit[]; message?: string }>(
         `/api/editor/questions/${id}/approve`,
         "POST",
@@ -225,7 +228,7 @@ export function QuestionEditor({ id }: { id: number }) {
         </ul>
       )}
       {pending.map((h) => {
-        const k = `${h.answerId}\u0000${h.probe}`;
+        const k = ackKey(h);
         return (
           <label key={k} className="editor-ack">
             <input type="checkbox" checked={ticked.has(k)} onChange={(e) => setTicked((s) => { const n = new Set(s); if (e.target.checked) n.add(k); else n.delete(k); return n; })} />

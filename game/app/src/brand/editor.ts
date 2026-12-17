@@ -94,7 +94,7 @@ export const editorT = {
     collision: (key: string, names: string[]) => `Ключ «${key}» совпадает у ответов: ${names.map((n) => `«${n}»`).join(", ")}`,
     nearKeys: (a: string, b: string, keyA: string, keyB: string) =>
       `Внимание: ключи ответов «${a}» («${keyA}») и «${b}» («${keyB}») отличаются на одну опечатку (не блокирует)`,
-    correctionHit: (probe: string, canonical: string) => `Пробная строка «${probe}» исправляется до «${canonical}»`,
+    correctionHit: (probe: string, canonical: string) => `Пробная строка «${probe}» исправляется до «${canonical}» (опечатка засчитывается как ответ): уберите или измените ответ`,
     exactHit: (probe: string, canonical: string) => `Пробная строка «${probe}» принимается как «${canonical}»: подтвердите, что это правда ответ`,
     changedMeanwhile: "Вопрос изменился во время утверждения, повторите",
   },

@@ -5,7 +5,7 @@ import { editorGuard } from "@/server/editor/auth";
 import { questionId, readBody, sidecarSafe } from "@/server/editor/http";
 
 const body = z.object({
-  acknowledged: z.array(z.object({ probe: z.string().max(500), answerId: z.number().int() })).max(1000).default([]),
+  acknowledged: z.array(z.object({ probe: z.string().max(500), canonical: z.string().max(500) })).max(1000).default([]),
 });
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {

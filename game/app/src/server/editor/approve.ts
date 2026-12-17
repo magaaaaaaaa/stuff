@@ -2,11 +2,11 @@ import { and, asc, eq, gt, ne, or } from "drizzle-orm";
 import { editorT } from "@/brand/editor";
 import { getDb } from "@/db/client";
 import { answers, daySlots, questions, questionVersions } from "@/db/schema";
+import { ackKey, exploitHits, loadProbes, type ExactAck, type ExploitHit } from "@/lib/match/exploit";
 import { buildIndex, findKeyConflicts } from "@/lib/match/matcher";
 import { currentDay } from "@/server/api";
 import { invalidateDay } from "@/server/daycache";
 import { buildKeys } from "@/server/sidecar";
-import { ackKey, exploitHits, type ExactAck, type ExploitHit } from "./exploit";
 import { getQuestion } from "./questions";
 
 export type ApproveResult =
@@ -25,7 +25,7 @@ function fingerprint(rows: { id: number; canonical: string; aliases: string[]; l
  * Approves the question's working version: checks it, stores the match keys on every answer, stamps
  * `approved_at`, and repoints scheduled days after today and the practice round (day 0); days 1..today keep the
  * version they already hold, so a running round never changes under players. `acknowledged` lists the
- * exploit-check exact hits the editor ticked as real answers.
+ * exploit-check exact hits the editor ticked, matched by (probe, canonical) as real answers.
  */
 export async function approveQuestion(
   questionId: number,
@@ -55,7 +55,8 @@ export async function approveQuestion(
     keys = built.keys;
     const name = new Map(q.answers.map((a) => [a.id, a.canonical]));
     const infos = q.answers.map((a) => ({ id: a.id, canonical: a.canonical, level: a.level }));
-    const conflicts = findKeyConflicts(buildIndex(infos, keys));
+    const index = buildIndex(infos, keys);
+    const conflicts = findKeyConflicts(index);
 
     // Exact collisions from the sidecar and from the matcher index, merged per key.
     const shared = new Map<string, Set<number>>();
@@ -71,10 +72,11 @@ export async function approveQuestion(
       if (c.distance === 1) warnings.push(t.nearKeys(name.get(c.a) ?? String(c.a), name.get(c.b) ?? String(c.b), c.keyA, c.keyB));
     }
 
-    const hits = await exploitHits({ questionId, answers: infos, keys });
-    for (const h of hits.corrections) errors.push(t.correctionHit(h.probe, h.canonical));
+    // Probes run against the keys the sidecar just returned, exactly as /api/guess would match them.
+    const hits = exploitHits(index, loadProbes());
+    for (const h of hits) if (h.kind === "correction") errors.push(t.correctionHit(h.probe, h.canonical));
     const acked = new Set((opts.acknowledged ?? []).map(ackKey));
-    const open = hits.exacts.filter((h) => !acked.has(ackKey(h)));
+    const open = hits.filter((h) => h.kind === "exact" && !acked.has(ackKey(h)));
     for (const h of open) errors.push(t.exactHit(h.probe, h.canonical));
     if (open.length) pendingExacts = open;
   }
