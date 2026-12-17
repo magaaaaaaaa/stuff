@@ -96,3 +96,12 @@ def test_requires_model_env(monkeypatch, tmp_path, capsys):
 def test_idea_and_ideas_are_exclusive(tmp_path):
     with pytest.raises(SystemExit):
         draft.main(["--idea", "x", "--ideas", "3", "--type", "filter", "--out", str(tmp_path / "o.json")])
+
+
+@respx.mock
+def test_quality_warnings_printed_exit_zero(tmp_path, capsys):
+    weak = {"version": 1, "questions": [{"text": "T", "type": "filter", "answers": [{"text": "А", "level": "obvious"}, {"text": "Б"}]}]}
+    respx.post(URL).mock(return_value=reply(weak))
+    assert draft.main(["--idea", "x", "--type", "filter", "--out", str(tmp_path / "o.json")]) == 0
+    err = capsys.readouterr().err
+    assert "one gem" in err and "obvious" in err and "no level" in err

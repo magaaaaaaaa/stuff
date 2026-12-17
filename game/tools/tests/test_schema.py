@@ -79,3 +79,14 @@ def test_gemini_schema_is_openapi_subset():
 def test_derivation_does_not_mutate_schema():
     a = copy.deepcopy(gemini_response_schema())
     assert gemini_response_schema() == a
+
+
+def test_quality_warnings():
+    from draft_schema import quality_warnings
+
+    good = [{"text": str(i), "level": "obvious"} for i in range(3)] + [{"text": "g", "level": "gem", "note": "n"}]
+    assert quality_warnings(doc(good)) == []
+    bad = [{"text": "a", "level": "obvious"}, {"text": "b"}]
+    w = quality_warnings(doc(bad))
+    assert len(w) == 3
+    assert any("gem" in x for x in w) and any("obvious" in x for x in w) and any("no level" in x for x in w)

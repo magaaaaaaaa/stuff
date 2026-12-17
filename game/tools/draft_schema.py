@@ -68,3 +68,20 @@ def _convert(node: dict) -> dict:
 def gemini_response_schema() -> dict:
     """The draft schema as Gemini's `responseSchema`: OpenAPI-style types, no JSON Schema-only keywords."""
     return _convert(copy.deepcopy(load_schema()))
+
+
+def quality_warnings(doc: dict) -> list[str]:
+    """Soft checks on a valid draft: things an editor should look at, never a reason to fail."""
+    warnings = []
+    for n, q in enumerate(doc["questions"], start=1):
+        answers = q["answers"]
+        gems = sum(1 for a in answers if a.get("level") == "gem")
+        obvious = sum(1 for a in answers if a.get("level") == "obvious")
+        unlevelled = sum(1 for a in answers if "level" not in a)
+        if gems != 1:
+            warnings.append(f"question {n}: expected exactly one gem, found {gems}")
+        if not 3 <= obvious <= 12:
+            warnings.append(f"question {n}: {obvious} obvious answers (expected 3-12)")
+        if unlevelled:
+            warnings.append(f"question {n}: {unlevelled} answers have no level (they count as deep)")
+    return warnings

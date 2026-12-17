@@ -132,3 +132,24 @@ def test_sparql_non_2xx_is_clear_error(tmp_path, capsys):
     q.write_text("SELECT", encoding="utf-8")
     assert w.main(["--sparql", str(q), "--question", "Q", "--type", "filter", "--out", str(tmp_path / "o.json")]) == 1
     assert "500" in capsys.readouterr().err
+
+
+@respx.mock
+def test_query_without_article_fails(tmp_path, capsys):
+    respx.get(SPARQL).mock(return_value=sparql_reply([binding(i, article=False) for i in range(5)]))
+    pv = respx.get(url__startswith=PV).mock(return_value=views_reply(1))
+    q = tmp_path / "q.rq"
+    q.write_text("SELECT", encoding="utf-8")
+    out = tmp_path / "o.json"
+    assert w.main(["--sparql", str(q), "--question", "Q", "--type", "filter", "--out", str(out)]) == 1
+    assert "?article" in capsys.readouterr().err and not out.exists() and pv.call_count == 0
+
+
+@respx.mock
+def test_warns_when_most_items_lack_article(tmp_path, capsys):
+    respx.get(SPARQL).mock(return_value=sparql_reply([binding(0), binding(1, article=False), binding(2, article=False)]))
+    respx.get(url__startswith=PV).mock(return_value=views_reply(1))
+    q = tmp_path / "q.rq"
+    q.write_text("SELECT", encoding="utf-8")
+    assert w.main(["--sparql", str(q), "--question", "Q", "--type", "filter", "--out", str(tmp_path / "o.json")]) == 0
+    assert "2 of 3" in capsys.readouterr().err

@@ -3,8 +3,10 @@
     python wikidata_import.py --sparql q.rq --question "Назовите штат США" --type filter --out drafts/x.json
 
 The query selects `?item ?itemLabel` (Russian labels, e.g. SERVICE wikibase:label { bd:serviceParam wikibase:language "ru". }).
-Optional columns: `?alias` (skos:altLabel@ru, one row per alias; `|`-separated values also work) and
-`?article` (the ru.wikipedia URL, schema:about); items without an article count as 0 views.
+Required: `?article` (the ru.wikipedia URL, OPTIONAL { ?article schema:about ?item; schema:isPartOf <https://ru.wikipedia.org/> }),
+without it there are no pageviews and levels would be meaningless: the run fails if no item has an article, and
+warns if more than half have none (those items count as 0 views and sort last).
+Optional: `?alias` (skos:altLabel@ru, one row per alias; `|`-separated values also work).
 Levels by rank: top 8 obvious, next 30 solid, then 25% (floor) of the remainder rare, the rest deep. No gem: the editor picks it.
 """
 from __future__ import annotations
@@ -147,6 +149,14 @@ def to_draft(ranked: list[Item], question: str, qtype: str) -> dict:
     return {"version": 1, "questions": [{"text": question, "type": qtype, "sourceNotes": notes, "answers": answers}]}
 
 
+def check_articles(items: list[Item]) -> None:
+    missing = sum(1 for i in items if not i.title)
+    if missing == len(items):
+        raise ImportError_("query must select ?article (the ru.wikipedia URL): no item has an article, so levels would be meaningless")
+    if missing * 2 > len(items):
+        print(f"warning: {missing} of {len(items)} items have no ru.wikipedia article and get 0 views", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--sparql", required=True, help="file with the SPARQL query")
@@ -162,6 +172,7 @@ def main(argv: list[str] | None = None) -> int:
             items = fetch_items(client, query)
             if not items:
                 raise ImportError_("query returned no items with a Russian label")
+            check_articles(items)
             ranked = assign_levels(rank_items(client, items, today))
     except (ImportError_, OSError) as e:
         print(f"error: {e}", file=sys.stderr)

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 
-from draft_schema import gemini_response_schema, validate
+from draft_schema import gemini_response_schema, quality_warnings, validate
 
 API = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 PROMPT_PATH = Path(__file__).parent / "prompts" / "draft_ru.md"
@@ -111,6 +111,8 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    for w in quality_warnings(doc):
+        print(f"warning: {w}", file=sys.stderr)
     for q in doc["questions"]:
         counts = {}
         for a in q["answers"]:
