@@ -1,0 +1,282 @@
+[
+  {
+    "in": "Москва",
+    "out": "москва",
+    "note": "uppercase first letter"
+  },
+  {
+    "in": "МОСКВА",
+    "out": "москва",
+    "note": "all caps"
+  },
+  {
+    "in": "москва",
+    "out": "москва",
+    "note": "already normal"
+  },
+  {
+    "in": "",
+    "out": "",
+    "note": "empty string"
+  },
+  {
+    "in": "   ",
+    "out": "",
+    "note": "only spaces"
+  },
+  {
+    "in": "й",
+    "out": "й",
+    "note": "decomposed й (и + U+0306) composes to й"
+  },
+  {
+    "in": "Й",
+    "out": "й",
+    "note": "decomposed capital Й"
+  },
+  {
+    "in": "ё",
+    "out": "е",
+    "note": "decomposed ё (е + U+0308) composes to ё then folds to е"
+  },
+  {
+    "in": "Ёжик",
+    "out": "ежик",
+    "note": "decomposed capital Ё"
+  },
+  {
+    "in": "й",
+    "out": "й",
+    "note": "precomposed й unchanged"
+  },
+  {
+    "in": "ёлка",
+    "out": "елка",
+    "note": "ё to е"
+  },
+  {
+    "in": "Ёжик",
+    "out": "ежик",
+    "note": "capital Ё to е"
+  },
+  {
+    "in": "всё",
+    "out": "все",
+    "note": "ё at end"
+  },
+  {
+    "in": "«Ёжик в тумане»",
+    "out": "ежик в тумане",
+    "note": "guillemets"
+  },
+  {
+    "in": "„Война и мир“",
+    "out": "война и мир",
+    "note": "German low-9 and left double quote"
+  },
+  {
+    "in": "“кавычки”",
+    "out": "кавычки",
+    "note": "curly double quotes U+201C U+201D"
+  },
+  {
+    "in": "‚один‘",
+    "out": "один",
+    "note": "single low-9 U+201A and left single U+2018"
+  },
+  {
+    "in": "’два’",
+    "out": "два",
+    "note": "right single quote U+2019"
+  },
+  {
+    "in": "\"три\"",
+    "out": "три",
+    "note": "ASCII double quote"
+  },
+  {
+    "in": "o'neil",
+    "out": "oneil",
+    "note": "ASCII apostrophe deleted, not turned into space"
+  },
+  {
+    "in": "д`артаньян",
+    "out": "дартаньян",
+    "note": "backtick"
+  },
+  {
+    "in": "Привет.",
+    "out": "привет",
+    "note": "period"
+  },
+  {
+    "in": "привет, мир",
+    "out": "привет мир",
+    "note": "comma"
+  },
+  {
+    "in": "привет!",
+    "out": "привет",
+    "note": "exclamation"
+  },
+  {
+    "in": "привет?",
+    "out": "привет",
+    "note": "question mark"
+  },
+  {
+    "in": "а:б",
+    "out": "аб",
+    "note": "colon deleted without inserting a space"
+  },
+  {
+    "in": "а;б",
+    "out": "аб",
+    "note": "semicolon"
+  },
+  {
+    "in": "(москва)",
+    "out": "москва",
+    "note": "round brackets"
+  },
+  {
+    "in": "[москва]",
+    "out": "москва",
+    "note": "square brackets"
+  },
+  {
+    "in": "{москва}",
+    "out": "москва",
+    "note": "curly brackets"
+  },
+  {
+    "in": "и т.д.",
+    "out": "и тд",
+    "note": "dots inside abbreviation"
+  },
+  {
+    "in": "ну…",
+    "out": "ну",
+    "note": "horizontal ellipsis U+2026"
+  },
+  {
+    "in": "а , б",
+    "out": "а б",
+    "note": "deleted punctuation between spaces collapses"
+  },
+  {
+    "in": "санкт-петербург",
+    "out": "санкт петербург",
+    "note": "ASCII hyphen-minus"
+  },
+  {
+    "in": "санкт‐петербург",
+    "out": "санкт петербург",
+    "note": "hyphen U+2010"
+  },
+  {
+    "in": "санкт‑петербург",
+    "out": "санкт петербург",
+    "note": "non-breaking hyphen U+2011"
+  },
+  {
+    "in": "санкт‒петербург",
+    "out": "санкт петербург",
+    "note": "figure dash U+2012"
+  },
+  {
+    "in": "санкт–петербург",
+    "out": "санкт петербург",
+    "note": "en dash U+2013"
+  },
+  {
+    "in": "  Санкт—Петербург ",
+    "out": "санкт петербург",
+    "note": "em dash U+2014 with surrounding spaces"
+  },
+  {
+    "in": "санкт_петербург",
+    "out": "санкт петербург",
+    "note": "underscore"
+  },
+  {
+    "in": "и/или",
+    "out": "и или",
+    "note": "slash"
+  },
+  {
+    "in": "санкт - петербург",
+    "out": "санкт петербург",
+    "note": "spaced hyphen collapses to one space"
+  },
+  {
+    "in": "  москва  ",
+    "out": "москва",
+    "note": "trim"
+  },
+  {
+    "in": "нью   йорк",
+    "out": "нью йорк",
+    "note": "collapse multiple spaces"
+  },
+  {
+    "in": "нью\tйорк",
+    "out": "нью йорк",
+    "note": "tab"
+  },
+  {
+    "in": "нью\nйорк",
+    "out": "нью йорк",
+    "note": "newline"
+  },
+  {
+    "in": "нью\r\nйорк",
+    "out": "нью йорк",
+    "note": "CRLF"
+  },
+  {
+    "in": "нью йорк",
+    "out": "нью йорк",
+    "note": "non-breaking space U+00A0"
+  },
+  {
+    "in": " \tнью \n йорк ",
+    "out": "нью йорк",
+    "note": "mixed whitespace incl. NBSP at both ends"
+  },
+  {
+    "in": "Moskva",
+    "out": "moskva",
+    "note": "Latin lowercased only, not transliterated"
+  },
+  {
+    "in": "Moskва",
+    "out": "moskва",
+    "note": "mixed Latin and Cyrillic left as is (Latin k and Cyrillic в, а)"
+  },
+  {
+    "in": "New York",
+    "out": "new york",
+    "note": "Latin with space"
+  },
+  {
+    "in": "2001",
+    "out": "2001",
+    "note": "digits kept"
+  },
+  {
+    "in": "Формула-1",
+    "out": "формула 1",
+    "note": "digits kept, hyphen becomes space"
+  },
+  {
+    "in": "Apollo 11",
+    "out": "apollo 11",
+    "note": "Latin and digits"
+  },
+  {
+    "in": "кот🐈",
+    "out": "кот🐈",
+    "note": "emoji is not covered by any rule and is kept unchanged"
+  }
+]
