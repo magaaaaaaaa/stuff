@@ -9,7 +9,9 @@
     "lint": "eslint",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "tsx scripts/migrate.ts"
+    "db:migrate": "tsx scripts/migrate.ts",
+    "test:e2e": "bash scripts/e2e.sh",
+    "seed:dev": "tsx scripts/seed-dev.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",
@@ -21,12 +23,14 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@types/node": "^22.20.8",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "drizzle-kit": "^0.31.11",
     "eslint": "^10",
     "eslint-config-next": "16.5.3",
+    "jsdom": "^31.3.0",
     "tsx": "^4.23.16",
     "typescript": "^5",
     "vitest": "^5.1.2"

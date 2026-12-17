@@ -1,5 +1,5 @@
-import { brand } from "@/brand/brand";
+import { Home } from "@/components/Home";
 
-export default function Home() {
-  return <main>{brand.name}</main>;
+export default function HomePage() {
+  return <Home />;
 }

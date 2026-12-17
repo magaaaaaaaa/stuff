@@ -2,9 +2,9 @@ import { z } from "zod";
 import { dayNumber, dayResetAt } from "@/lib/day";
 import { rateLimit, ipKey } from "@/server/counters";
 
-export const PREVIEW_MS = 3000;
-export const ANSWER_MS = 25_000;
-export const GRACE_MS = 1500;
+import { ANSWER_MS, GRACE_MS, PREVIEW_MS } from "@/lib/timing";
+
+export { ANSWER_MS, GRACE_MS, PREVIEW_MS };
 /** A finish or open for day D is still accepted this long after D's reset. */
 export const WINDOW_AFTER_RESET_MS = 30 * 60_000;
 const MAX_BODY_CHARS = 20_000;

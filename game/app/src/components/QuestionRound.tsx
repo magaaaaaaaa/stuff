@@ -1,0 +1,361 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { brand } from "@/brand/brand";
+import { fetchDay, postJson } from "@/client/api";
+import { getDeviceId } from "@/client/device";
+import { clearRun, freshRun, loadRun, saveRun, type FinishResponse, type RunState } from "@/client/runState";
+import { useSettings } from "@/client/useSettings";
+import { Countdown } from "@/components/Countdown";
+import { LevelLadder } from "@/components/LevelLadder";
+import { ResultsStub } from "@/components/ResultsStub";
+import { ANSWER_MS, PREVIEW_MS } from "@/lib/timing";
+import type { Level } from "@/lib/scoring";
+
+const QUESTIONS_PER_DAY = 7;
+
+type Boot =
+  | { kind: "loading" }
+  | { kind: "error" }
+  | { kind: "soon" }
+  | { kind: "ready"; day: number; offset: number };
+
+type GuessResponse =
+  | { status: "accepted"; canonical: string; level: Level; points: number; receipt: string }
+  | { status: "suggest"; canonical: string }
+  | { status: "rejected" }
+  | { status: "closed"; receipt: string };
+
+type Notice = { kind: "rejected" | "error" | "dayOver"; text: string };
+
+/** Picks the run to continue (day 0 is practice): this day's, else an unfinished run of the day before (it may still be inside the 30 min window). */
+function pickRun(day: number): RunState {
+  const own = loadRun(day);
+  if (own) return own;
+  if (day >= 2) {
+    const prev = loadRun(day - 1);
+    if (prev && prev.phase !== "done") return prev;
+  }
+  const run = freshRun(day);
+  saveRun(run);
+  return run;
+}
+
+export function QuestionRound({ practice = false }: { practice?: boolean }) {
+  const [settings] = useSettings();
+  const [boot, setBoot] = useState<Boot>({ kind: "loading" });
+  const [run, setRunState] = useState<RunState | null>(null);
+  const [text, setText] = useState<string | null>(null);
+  const [now, setNow] = useState(0);
+  const [input, setInput] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [suggest, setSuggest] = useState<{ canonical: string; typed: string } | null>(null);
+  const [finishing, setFinishing] = useState(false);
+  const [openTry, setOpenTry] = useState(0);
+
+  const runRef = useRef<RunState | null>(null);
+  const offsetRef = useRef(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const settingsRef = useRef(settings);
+  const chain = useRef<Promise<void>>(Promise.resolve());
+  const openedFor = useRef<string | null>(null);
+  const finalFor = useRef<string | null>(null);
+  const deviceId = useRef<string>("");
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  const setRun = useCallback((next: RunState | null) => {
+    runRef.current = next;
+    if (next) saveRun(next);
+    setRunState(next);
+  }, []);
+  const update = useCallback(
+    (fn: (r: RunState) => RunState) => {
+      if (runRef.current) setRun(fn(runRef.current));
+    },
+    [setRun],
+  );
+
+  // Boot: server day and clock offset, then the run to continue.
+  const start = useCallback(async () => {
+    setBoot({ kind: "loading" });
+    deviceId.current = getDeviceId();
+    const info = await fetchDay();
+    if (!info) return setBoot({ kind: "error" });
+    offsetRef.current = info.offset;
+    const day = practice ? 0 : info.day;
+    if (day <= 0 && !practice) return setBoot({ kind: "soon" });
+    setNow(Date.now() + info.offset);
+    setRun(pickRun(day));
+    setBoot({ kind: "ready", day, offset: info.offset });
+  }, [practice, setRun]);
+
+  useEffect(() => {
+    // A deferred call keeps the effect body free of synchronous state updates.
+    const t = setTimeout(() => void start(), 0);
+    return () => clearTimeout(t);
+  }, [start]);
+
+  const slotKey = run ? `${run.runId}:${run.slot}` : null;
+  const active = run !== null && (run.phase === "preview" || run.phase === "answer");
+
+  // Open the current slot (idempotent on the server: the same deadline on every reopen).
+  useEffect(() => {
+    const r = runRef.current;
+    if (!r || !active || !slotKey || openedFor.current === slotKey) return;
+    openedFor.current = slotKey;
+    let cancelled = false;
+    (async () => {
+      const res = await postJson<{ text: string; deadline: number; openToken: string; error?: string }>("/api/open", {
+        day: r.day,
+        runId: r.runId,
+        deviceId: deviceId.current,
+        q: r.slot,
+      });
+      if (cancelled) return;
+      if (res.status === 200 && res.body) {
+        const { text: qText, deadline, openToken } = res.body;
+        setText(qText);
+        update((cur) => (cur.runId === r.runId && cur.slot === r.slot ? { ...cur, deadline, openToken } : cur));
+      } else if (res.status === 409) {
+        // This day is over (and so is its 30 minute window): drop the stale run and show the day over notice.
+        clearRun(r.day);
+        setNotice({ kind: "dayOver", text: brand.t.dayOver });
+        setRun(null);
+      } else {
+        openedFor.current = null;
+        setNotice({ kind: "error", text: res.status === 0 ? brand.t.networkError : brand.t.errorGeneric });
+        setTimeout(() => setOpenTry((n) => n + 1), 2000); // try again; the deadline is the same on every reopen
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (openedFor.current === slotKey) openedFor.current = null;
+    };
+  }, [slotKey, active, openTry, update, setRun]);
+
+  const submit = useCallback(
+    (opts: { confirm?: boolean; final?: boolean }) => {
+      const turn = async () => {
+        const r = runRef.current;
+        if (!r || !r.openToken || (r.phase !== "preview" && r.phase !== "answer")) return;
+        const slot = r.slot;
+        const typed = inputRef.current?.value ?? "";
+        const attempts = opts.final ? 5 : 1;
+        for (let i = 0; i < attempts; i++) {
+          const res = await postJson<GuessResponse>("/api/guess", {
+            openToken: r.openToken,
+            deviceId: deviceId.current,
+            text: typed,
+            allowCorrection: settingsRef.current.corrections,
+            ...(opts.confirm ? { confirm: true } : {}),
+            ...(opts.final ? { final: true } : {}),
+          });
+          const cur = runRef.current;
+          if (!cur || cur.runId !== r.runId || cur.slot !== slot) return;
+          const b = res.body;
+          if (res.status === 200 && b && (b.status === "accepted" || b.status === "closed")) {
+            const accepted = b.status === "accepted";
+            update((c) => ({
+              ...c,
+              phase: "scored",
+              results: [
+                ...c.results.filter((x) => x.slot !== slot),
+                { slot, canonical: accepted ? b.canonical : null, level: accepted ? b.level : null, points: accepted ? b.points : 0 },
+              ],
+              receipts: Object.assign([...c.receipts], { [slot]: b.receipt }),
+            }));
+            setNotice(null);
+            setSuggest(null);
+            return;
+          }
+          if (res.status === 200 && b?.status === "suggest") {
+            setSuggest({ canonical: b.canonical, typed });
+            setNotice(null);
+            return;
+          }
+          if (res.status === 200 && b?.status === "rejected") {
+            setSuggest(null);
+            setNotice({ kind: "rejected", text: brand.t.rejected });
+            if (settingsRef.current.clearOnReject) setInput("");
+            return;
+          }
+          const text = res.status === 429 ? brand.t.rateLimited : res.status === 0 ? brand.t.networkError : brand.t.errorGeneric;
+          setNotice({ kind: "error", text });
+          if (i < attempts - 1) await new Promise((ok) => setTimeout(ok, 1000));
+        }
+      };
+      chain.current = chain.current.then(turn, turn);
+    },
+    [update],
+  );
+
+  // One clock tick drives the preview -> answer -> time-up transitions, all from the server deadline.
+  useEffect(() => {
+    if (boot.kind !== "ready") return;
+    const id = setInterval(() => {
+      const t = Date.now() + offsetRef.current;
+      setNow(t);
+      const r = runRef.current;
+      if (!r || r.deadline === undefined || (r.phase !== "preview" && r.phase !== "answer")) return;
+      const phase = t >= r.deadline - ANSWER_MS ? "answer" : "preview";
+      if (phase !== r.phase) update((c) => ({ ...c, phase }));
+      if (t >= r.deadline && finalFor.current !== `${r.runId}:${r.slot}`) {
+        finalFor.current = `${r.runId}:${r.slot}`;
+        submit({ final: true });
+      }
+    }, 100);
+    return () => clearInterval(id);
+  }, [boot.kind, update, submit]);
+
+  const phaseNow: "preview" | "answer" | null =
+    run && run.deadline !== undefined && active ? (now >= run.deadline - ANSWER_MS ? "answer" : "preview") : null;
+  const editable = phaseNow === "answer" && now < (run?.deadline ?? 0);
+
+  useEffect(() => {
+    if (editable) inputRef.current?.focus();
+  }, [editable, slotKey]);
+
+  function onSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editable) return;
+    submit({ confirm: suggest !== null && suggest.typed === input ? true : undefined });
+  }
+
+  function next() {
+    if (!run) return;
+    setInput("");
+    setNotice(null);
+    setSuggest(null);
+    setText(null);
+    update((c) => ({ ...c, slot: c.slot + 1, phase: "preview", deadline: undefined, openToken: undefined }));
+  }
+
+  async function finish() {
+    const r = runRef.current;
+    if (!r || finishing) return;
+    setFinishing(true);
+    setNotice(null);
+    const res = await postJson<FinishResponse>("/api/finish", {
+      day: r.day,
+      runId: r.runId,
+      deviceId: deviceId.current,
+      receipts: r.receipts,
+    });
+    setFinishing(false);
+    if (res.status === 200 && res.body) {
+      const finishResponse = res.body;
+      update((c) => ({ ...c, phase: "done", finish: finishResponse }));
+    } else if (res.status === 409) {
+      setNotice({ kind: "dayOver", text: brand.t.dayOver });
+    } else {
+      setNotice({ kind: "error", text: res.status === 0 ? brand.t.networkError : brand.t.errorGeneric });
+    }
+  }
+
+  function playAgain() {
+    openedFor.current = null;
+    finalFor.current = null;
+    setInput("");
+    setNotice(null);
+    setSuggest(null);
+    setText(null);
+    const r = freshRun(0);
+    setRun(r);
+  }
+
+  const homeLink = (
+    <p>
+      <Link href="/">{brand.t.homeLink}</Link>
+    </p>
+  );
+
+  if (boot.kind === "loading") return <main className="page"><p>{brand.t.loading}</p></main>;
+  if (boot.kind === "error")
+    return (
+      <main className="page">
+        <p role="alert">{brand.t.networkError}</p>
+        <button type="button" onClick={() => void start()}>{brand.t.retry}</button>
+      </main>
+    );
+  if (boot.kind === "soon")
+    return (
+      <main className="page">
+        <p>{brand.t.comingSoon}</p>
+        <p><Link href="/practice">{brand.t.practice}</Link></p>
+      </main>
+    );
+  if (!run)
+    return (
+      <main className="page">
+        {notice ? <p role="alert">{notice.text}</p> : null}
+        <p><button type="button" onClick={() => void start()}>{brand.t.play}</button></p>
+        {homeLink}
+      </main>
+    );
+  if (run.phase === "done")
+    return (
+      <main className="page">
+        <ResultsStub run={run} onPlayAgain={practice ? playAgain : undefined} />
+        {homeLink}
+      </main>
+    );
+
+  const slot = run.slot;
+  const result = run.results.find((r) => r.slot === slot);
+  const last = slot === QUESTIONS_PER_DAY - 1;
+  const remaining = run.deadline === undefined ? 0 : run.deadline - now;
+
+  return (
+    <main className="page" data-testid="round" data-slot={slot} data-deadline={run.deadline ?? ""}>
+      <h1 className="q-count">{brand.t.questionOf(slot + 1, QUESTIONS_PER_DAY)}</h1>
+      {run.phase === "scored" ? (
+        <section className="scored" aria-live="polite">
+          <p className="scored-answer" data-testid="scored-answer">
+            {result?.canonical ? brand.t.yourAnswerIs(result.canonical) : brand.t.timeUp}
+          </p>
+          <p className="scored-points" data-testid="scored-points">{brand.t.points(result?.points ?? 0)}</p>
+          <LevelLadder reached={result?.level ?? null} />
+          <button type="button" autoFocus disabled={finishing} onClick={last ? () => void finish() : next}>
+            {last ? brand.t.finish : brand.t.next}
+          </button>
+        </section>
+      ) : (
+        <>
+          <p className="q-text" data-testid="question-text">{text ?? brand.t.loading}</p>
+          {run.deadline !== undefined && phaseNow ? (
+            <Countdown
+              phase={phaseNow}
+              remainingMs={phaseNow === "preview" ? run.deadline - ANSWER_MS - now : remaining}
+              totalMs={phaseNow === "preview" ? PREVIEW_MS : ANSWER_MS}
+            />
+          ) : null}
+          <form onSubmit={onSubmit}>
+            <label htmlFor="answer">{brand.t.answerPlaceholder}</label>
+            <input
+              id="answer"
+              ref={inputRef}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              readOnly={!editable}
+              autoFocus
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              enterKeyHint="send"
+              maxLength={80}
+            />
+            <button type="submit" disabled={!editable}>{brand.t.submit}</button>
+          </form>
+          <div role="status" aria-live="polite" className="notice">
+            {suggest ? <p data-testid="suggest">{brand.t.didYouMean(suggest.canonical)}</p> : notice ? <p data-kind={notice.kind}>{notice.text}</p> : null}
+          </div>
+        </>
+      )}
+      {run.phase === "scored" && notice ? <p role="alert">{notice.text}</p> : null}
+    </main>
+  );
+}

@@ -126,6 +126,7 @@ describe("GET /api/day", () => {
     expect(r.status).toBe(200);
     expect(r.body.day).toBe(1);
     expect(r.body.resetAt).toBe(Date.parse("2027-02-01T19:00:00Z"));
+    expect(Math.abs(r.body.now - Date.now())).toBeLessThan(5000); // server clock, for the client's skew offset
   });
 });
 
