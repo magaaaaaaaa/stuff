@@ -1,4 +1,5 @@
 import type { Level } from "@/lib/scoring";
+import { WINDOW_AFTER_RESET_MS } from "@/lib/timing";
 
 export type QResult = { slot: number; canonical: string | null; level: Level | null; points: number };
 
@@ -51,4 +52,25 @@ export function clearRun(day: number): void {
 /** A new run always gets a new runId: the server keys locks and deadlines by runId + slot. */
 export function freshRun(day: number): RunState {
   return { day, runId: crypto.randomUUID(), slot: 0, phase: "preview", results: [], receipts: [] };
+}
+
+/**
+ * The run to continue for `day` (0 = practice): its own saved run; else an unfinished run of the day before while
+ * that day's 30 minute window is open (`resetAt` is the end of `day`, `serverNow` the corrected clock); else a fresh
+ * run. An expired previous-day run is cleared so it can never be resumed again.
+ */
+export function chooseRun(day: number, resetAt: number, serverNow: number): RunState {
+  const own = loadRun(day);
+  if (own) return own;
+  if (day >= 2) {
+    const prev = loadRun(day - 1);
+    if (prev && prev.phase !== "done") {
+      const dayStart = resetAt - 86_400_000; // the reset of day - 1
+      if (serverNow < dayStart + WINDOW_AFTER_RESET_MS) return prev;
+      clearRun(prev.day);
+    }
+  }
+  const run = freshRun(day);
+  saveRun(run);
+  return run;
 }

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
 import { getDeviceId } from "./device";
-import { clearRun, freshRun, loadRun, saveRun, type RunState } from "./runState";
+import { chooseRun, clearRun, freshRun, loadRun, saveRun, type RunState } from "./runState";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings } from "./settings";
 
 beforeEach(() => localStorage.clear());
@@ -70,5 +70,40 @@ describe("settings", () => {
     expect(loadSettings().colorblind).toBe(true);
     localStorage.setItem("settings", "zzz");
     expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+});
+
+describe("chooseRun", () => {
+  const DAY_MS = 86_400_000;
+  const resetAt = 10 * DAY_MS; // end of "today" (day 5)
+  const dayStart = resetAt - DAY_MS;
+
+  it("resumes today's run first", () => {
+    const mine = sample(5);
+    saveRun(mine);
+    saveRun({ ...sample(4), phase: "scored" });
+    expect(chooseRun(5, resetAt, dayStart + 60_000).runId).toBe(mine.runId);
+  });
+
+  it("resumes an unfinished run of yesterday inside the 30 minute window", () => {
+    const prev = { ...sample(4), phase: "scored" as const };
+    saveRun(prev);
+    expect(chooseRun(5, resetAt, dayStart + 29 * 60_000).runId).toBe(prev.runId);
+  });
+
+  it("drops (and clears) yesterday's run once the window has passed, and starts a fresh run", () => {
+    const prev = { ...sample(4), slot: 6, phase: "scored" as const };
+    saveRun(prev);
+    const run = chooseRun(5, resetAt, dayStart + 31 * 60_000);
+    expect(run.day).toBe(5);
+    expect(run.runId).not.toBe(prev.runId);
+    expect(loadRun(4)).toBeNull();
+    expect(loadRun(5)?.runId).toBe(run.runId);
+  });
+
+  it("never resumes a finished run of yesterday, and practice ignores the previous day", () => {
+    saveRun({ ...sample(4), phase: "done" });
+    expect(chooseRun(5, resetAt, dayStart + 60_000).day).toBe(5);
+    expect(chooseRun(0, resetAt, dayStart + 60_000).day).toBe(0);
   });
 });

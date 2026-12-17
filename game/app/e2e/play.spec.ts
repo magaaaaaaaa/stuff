@@ -126,3 +126,133 @@ test("before launch (day <= 0) home and /play show the coming-soon text and prac
   await page.goto("/play");
   await expect(page.getByText(brand.t.comingSoon)).toBeVisible();
 });
+
+// ---- error and recovery paths (mostly mocked, so they are fast) ----------------------------------------------
+
+const DAY = 86_400_000;
+
+function savedRun(day: number, over: Record<string, unknown> = {}) {
+  return {
+    day,
+    runId: crypto.randomUUID(),
+    slot: 6,
+    phase: "scored",
+    results: Array.from({ length: 7 }, (_, slot) => ({ slot, canonical: "Земля", level: "obvious", points: 10 })),
+    receipts: Array.from({ length: 7 }, (_, i) => `receipt-${i}`),
+    ...over,
+  };
+}
+
+async function seedRun(page: Page, run: { day: number }) {
+  await page.goto("/");
+  await page.evaluate((r) => localStorage.setItem(`run:${r.day}`, JSON.stringify(r)), run);
+}
+const storedRun = (page: Page, day: number) => page.evaluate((d) => localStorage.getItem(`run:${d}`), day);
+
+/** Pretends day 2 is today and day 1 ended `minutesAgo` minutes ago. */
+async function mockDayTwo(page: Page, minutesAgo: number) {
+  await page.route("**/api/day", (route) =>
+    route.fulfill({ json: { day: 2, resetAt: Date.now() + DAY - minutesAgo * 60_000, now: Date.now() } }),
+  );
+  await page.route("**/api/open", (route) =>
+    route.fulfill({ json: { text: "Тестовый вопрос", slot: 0, deadline: Date.now() + 28_000, openToken: "tok" } }),
+  );
+}
+
+test("a 429 on a guess shows the rate-limit text and the box stays usable", async ({ page }) => {
+  await page.goto("/play");
+  let limited = true;
+  await page.route("**/api/guess", (route) => {
+    if (!limited) return route.continue();
+    limited = false;
+    return route.fulfill({ status: 429, json: { error: "rate_limited" } });
+  });
+  await typeAnswer(page, "Земля");
+  await expect(page.getByText(brand.t.rateLimited)).toBeVisible();
+  await expect(answerBox(page)).toBeEditable();
+  await answerBox(page).press("Enter");
+  await expect(page.getByTestId("scored-answer")).toHaveText(brand.t.yourAnswerIs("Земля"));
+});
+
+test("a network error on a guess shows the network text and the next try works", async ({ page }) => {
+  await page.goto("/play");
+  let fail = true;
+  await page.route("**/api/guess", (route) => {
+    if (!fail) return route.continue();
+    fail = false;
+    return route.abort();
+  });
+  await typeAnswer(page, "Земля");
+  await expect(page.getByText(brand.t.networkError)).toBeVisible();
+  await expect(answerBox(page)).toBeEditable();
+  await answerBox(page).press("Enter");
+  await expect(page.getByTestId("scored-answer")).toHaveText(brand.t.yourAnswerIs("Земля"));
+});
+
+test("the timeout send keeps retrying after network failures, offers a retry button and then scores", async ({ page }) => {
+  // Shorten the clock: the deadline is 4 s away (the server still holds its own, longer one).
+  await page.route("**/api/open", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    await route.fulfill({ response: res, json: { ...body, deadline: Date.now() + 4000 } });
+  });
+  let finalAttempts = 0;
+  await page.route("**/api/guess", (route) => {
+    if (route.request().postDataJSON().final && ++finalAttempts <= 6) return route.abort();
+    return route.continue();
+  });
+  await page.goto("/play");
+  await expect(answerBox(page)).toBeEditable({ timeout: 10_000 });
+  await answerBox(page).fill("Марс");
+  // Seven failed attempts is more than the old fixed limit of 5.
+  await expect(page.getByRole("button", { name: brand.t.retry })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: brand.t.retry }).click();
+  await expect(page.getByTestId("scored-answer")).toHaveText(brand.t.yourAnswerIs("Марс"), { timeout: 40_000 });
+  expect(finalAttempts).toBeGreaterThan(5);
+});
+
+test("/finish 500 keeps the button working; the retry shows the total", async ({ page }) => {
+  await seedRun(page, savedRun(1));
+  let calls = 0;
+  await page.route("**/api/finish", (route) => {
+    if (++calls === 1) return route.fulfill({ status: 500, json: { error: "boom" } });
+    return route.fulfill({ json: { total: 70, perQ: Array(7).fill(10), counted: true, stats: { n: 1, buckets: Array(20).fill(0), betterThan: null }, picks: [] } });
+  });
+  await page.goto("/play");
+  await page.getByRole("button", { name: brand.t.finish }).click();
+  await expect(page.getByText(brand.t.errorGeneric)).toBeVisible();
+  await page.getByRole("button", { name: brand.t.finish }).click();
+  await expect(page.getByTestId("total")).toHaveText("70");
+});
+
+test("/finish 409 on a stale previous-day run clears it and today's round can start", async ({ page }) => {
+  await seedRun(page, savedRun(1));
+  await mockDayTwo(page, 10); // inside the window, so the run is resumed
+  await page.route("**/api/finish", (route) => route.fulfill({ status: 409, json: { error: "day_over" } }));
+  await page.goto("/play");
+  await page.getByRole("button", { name: brand.t.finish }).click();
+  await expect(page.getByText(brand.t.dayOver)).toBeVisible();
+  expect(await storedRun(page, 1)).toBeNull();
+  await page.getByRole("button", { name: brand.t.play }).click();
+  await expect(page.getByRole("heading", { name: brand.t.questionOf(1, 7) })).toBeVisible();
+  await expect(page.getByTestId("question-text")).toHaveText("Тестовый вопрос");
+});
+
+test("a previous-day run left at the last question is dropped once its window has passed", async ({ page }) => {
+  await seedRun(page, savedRun(1));
+  await mockDayTwo(page, 45);
+  await page.goto("/play");
+  await expect(page.getByRole("heading", { name: brand.t.questionOf(1, 7) })).toBeVisible();
+  await expect(page.getByTestId("question-text")).toHaveText("Тестовый вопрос");
+  expect(await storedRun(page, 1)).toBeNull();
+  expect(await storedRun(page, 2)).not.toBeNull();
+});
+
+test("/open 409 for a resumed previous-day run clears it and shows the day-over text", async ({ page }) => {
+  await seedRun(page, savedRun(1, { slot: 2, phase: "preview", results: [], receipts: [] }));
+  await mockDayTwo(page, 10);
+  await page.route("**/api/open", (route) => route.fulfill({ status: 409, json: { error: "day_over" } }));
+  await page.goto("/play");
+  await expect(page.getByText(brand.t.dayOver)).toBeVisible();
+  expect(await storedRun(page, 1)).toBeNull();
+});
