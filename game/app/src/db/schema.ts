@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import { LEVELS, QUESTION_TYPES } from "@/lib/scoring";
 import {
   bigint,
   check,
@@ -17,8 +18,8 @@ import {
 } from "drizzle-orm/pg-core";
 
 export const questionStatus = pgEnum("question_status", ["draft", "review", "approved"]);
-export const questionType = pgEnum("question_type", ["filter", "property", "wordplay", "category", "specialist"]);
-export const answerLevel = pgEnum("answer_level", ["obvious", "solid", "rare", "deep", "gem"]);
+export const questionType = pgEnum("question_type", QUESTION_TYPES);
+export const answerLevel = pgEnum("answer_level", LEVELS);
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 
@@ -86,7 +87,10 @@ export const finishedRuns = pgTable(
     answerIds: integer("answer_ids").array().notNull(),
     createdAt: createdAt(),
   },
-  (t) => [unique("finished_runs_day_device").on(t.day, t.deviceId)],
+  (t) => [
+    unique("finished_runs_day_device").on(t.day, t.deviceId),
+    index("finished_runs_day_total_idx").on(t.day, t.total),
+  ],
 );
 
 export const pickCounts = pgTable(

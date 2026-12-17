@@ -1,5 +1,5 @@
 {
-  "id": "7c23c513-bb63-4580-9690-156fc209efce",
+  "id": "e8157605-9ed6-408a-8483-709acbcf76b9",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -205,7 +205,29 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "finished_runs_day_total_idx": {
+          "name": "finished_runs_day_total_idx",
+          "columns": [
+            {
+              "expression": "day",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "total",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {

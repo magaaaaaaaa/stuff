@@ -3,7 +3,7 @@ import { count, eq, sql } from "drizzle-orm";
 import { makeTestDb } from "./testdb";
 import { seedDay, type SeedQuestion } from "./testdb";
 import { answers, daySlots, finishedRuns, questions, ratings } from "./schema";
-import type { Db } from "./client";
+import { rows, type Db } from "./client";
 
 
 const topics = ["реки", "планеты", "композиторы", "столицы", "металлы", "танцы", "острова"];
@@ -60,5 +60,11 @@ describe("schema", () => {
     await expect(
       db.insert(ratings).values({ day: 1, deviceId: "11111111-1111-4111-8111-111111111111", stars: 6 }),
     ).rejects.toThrow();
+  });
+
+  it("rows() normalises raw execute results", async () => {
+    expect(rows(await db.execute(sql`select 1 as x`))).toEqual([{ x: 1 }]);
+    expect(rows([{ x: 1 }])).toEqual([{ x: 1 }]);
+    expect(() => rows(42)).toThrow();
   });
 });

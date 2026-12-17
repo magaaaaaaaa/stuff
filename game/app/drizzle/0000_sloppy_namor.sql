@@ -93,4 +93,5 @@ CREATE TABLE "suggestions" (
 ALTER TABLE "answers" ADD CONSTRAINT "answers_version_id_question_versions_id_fk" FOREIGN KEY ("version_id") REFERENCES "public"."question_versions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "day_slots" ADD CONSTRAINT "day_slots_version_id_question_versions_id_fk" FOREIGN KEY ("version_id") REFERENCES "public"."question_versions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "question_versions" ADD CONSTRAINT "question_versions_question_id_questions_id_fk" FOREIGN KEY ("question_id") REFERENCES "public"."questions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "answers_version_idx" ON "answers" USING btree ("version_id");
+CREATE INDEX "answers_version_idx" ON "answers" USING btree ("version_id");--> statement-breakpoint
+CREATE INDEX "finished_runs_day_total_idx" ON "finished_runs" USING btree ("day","total");

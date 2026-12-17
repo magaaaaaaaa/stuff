@@ -1,7 +1,8 @@
 export type Level = "obvious" | "solid" | "rare" | "deep" | "gem";
-export type QuestionType = "filter" | "property" | "wordplay" | "category" | "specialist";
+export const QUESTION_TYPES = ["filter", "property", "wordplay", "category", "specialist"] as const;
+export type QuestionType = (typeof QUESTION_TYPES)[number];
 
-export const LEVELS: Level[] = ["obvious", "solid", "rare", "deep", "gem"];
+export const LEVELS = ["obvious", "solid", "rare", "deep", "gem"] as const satisfies readonly Level[];
 
 export const LEVEL_POINTS: Record<Level, number> = {
   obvious: 10,
