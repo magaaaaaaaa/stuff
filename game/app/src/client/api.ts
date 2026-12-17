@@ -15,6 +15,16 @@ export async function postJson<T>(path: string, payload: unknown): Promise<ApiRe
   }
 }
 
+/** GET JSON. Never throws: a network failure is status 0, an unreadable body is null. */
+export async function getJson<T>(path: string): Promise<ApiResult<T>> {
+  try {
+    const res = await fetch(path, { cache: "no-store" });
+    return { status: res.status, body: (await res.json().catch(() => null)) as T | null };
+  } catch {
+    return { status: 0, body: null };
+  }
+}
+
 export type DayInfo = { day: number; resetAt: number; offset: number };
 
 /**

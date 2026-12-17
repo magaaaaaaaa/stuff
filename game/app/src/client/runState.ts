@@ -1,7 +1,14 @@
 import type { Level } from "@/lib/scoring";
 import { WINDOW_AFTER_RESET_MS } from "@/lib/timing";
 
-export type QResult = { slot: number; canonical: string | null; level: Level | null; points: number };
+export type QResult = {
+  slot: number;
+  canonical: string | null;
+  level: Level | null;
+  points: number;
+  /** The last text the server rejected for this slot (feeds "my answer should have counted"). */
+  lastRejected?: string;
+};
 
 /** What POST /api/finish returns; persisted with the run so the results screen (Task 9) can render it. */
 export type FinishResponse = {

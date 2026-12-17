@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { brand } from "../src/brand/brand";
-import { LEVEL_POINTS } from "../src/lib/scoring";
+import { LEVEL_POINTS, rankBand } from "../src/lib/scoring";
 import { DEV_QUESTIONS, E2E_PLAN } from "../scripts/dev-questions";
 
 const answerBox = (page: Page) => page.getByLabel(brand.t.answerPlaceholder);
@@ -41,6 +41,82 @@ test("plays 7 questions (typo corrected with Enter) and shows the total", async 
   await expect(page.getByTestId("total")).toHaveText(String(expected));
 });
 
+/** Plays the 7 planned answers; slot 0 first gets one rejected guess so its report button exists. */
+async function playRound(page: Page, rejectFirst = false) {
+  await page.goto("/play");
+  for (let slot = 0; slot < 7; slot++) {
+    await expect(page.getByRole("heading", { name: brand.t.questionOf(slot + 1, 7) })).toBeVisible();
+    const { typed, canonical } = E2E_PLAN[slot];
+    if (rejectFirst && slot === 0) {
+      await typeAnswer(page, "хлебушек");
+      await expect(page.getByText(brand.t.rejected)).toBeVisible();
+    }
+    await typeAnswer(page, typed);
+    if (typed !== canonical && typed.toLowerCase() !== canonical.toLowerCase()) {
+      await expect(page.getByTestId("suggest")).toBeVisible();
+      await answerBox(page).press("Enter");
+    }
+    await expect(page.getByTestId("scored-answer")).toHaveText(brand.t.yourAnswerIs(canonical));
+    await page.getByRole("button", { name: slot === 6 ? brand.t.finish : brand.t.next }).click();
+  }
+  await expect(page.getByTestId("total")).toBeVisible();
+}
+
+test("results: rank, 7 bars, first-players text, reveal with gem first, report, rating, logbook", async ({ page }) => {
+  await playRound(page, true);
+  const expected = E2E_PLAN.reduce((sum, _, i) => sum + plannedPoints(i), 0);
+  await expect(page.getByTestId("total")).toHaveText(String(expected));
+  await expect(page.getByTestId("rank")).toContainText(brand.rankNames[rankBand(expected)]);
+  await expect(page.getByTestId("round-bar")).toHaveCount(7);
+  // Fewer than 50 finishers today: the "first players" text and no chart.
+  await expect(page.getByTestId("first-players")).toContainText("(");
+  await expect(page.getByTestId("score-chart")).toHaveCount(0);
+
+  // Logbook: today counted once.
+  await expect(page.getByTestId("logbook")).toContainText(brand.t.played);
+  expect(await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("history") ?? "{}")))).toEqual(["1"]);
+  await expect(page.getByTestId("unlock").first()).toHaveAttribute("data-open", "0");
+
+  // Reveal: the first question's list opens with the gem and its note.
+  const first = page.getByTestId("reveal").first();
+  await first.getByRole("button", { name: brand.t.showAllAnswers }).click();
+  const gem = DEV_QUESTIONS[0].answers.find((a) => a.level === "gem")!;
+  const top = first.getByTestId("accepted-list").locator("li").first();
+  await expect(top).toContainText(gem.canonical);
+  await expect(top).toHaveAttribute("data-level", "gem");
+  await expect(top).toContainText(gem.gemNote!);
+
+  // Report: only slot 0 had a rejected guess; one click posts it, then the thank-you.
+  await expect(page.getByRole("button", { name: brand.t.reportAnswer })).toHaveCount(1);
+  const report = page.waitForRequest((r) => r.url().endsWith("/api/report"));
+  await page.getByRole("button", { name: brand.t.reportAnswer }).click();
+  expect((await report).postDataJSON()).toMatchObject({ day: 1, slot: 0, typed: "хлебушек" });
+  await expect(page.getByText(brand.t.reportSent)).toBeVisible();
+  await expect(page.getByRole("button", { name: brand.t.reportAnswer })).toHaveCount(0);
+
+  // Rating persists across a reload.
+  await page.getByRole("button", { name: brand.t.rateStar(4) }).click();
+  await expect(page.getByRole("button", { name: brand.t.rateStar(4) })).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await expect(page.getByRole("button", { name: brand.t.rateStar(4) })).toHaveAttribute("aria-pressed", "true");
+
+  // Suggest a question.
+  await page.getByLabel(brand.t.suggestLabel).fill("Назовите реку");
+  await page.getByRole("button", { name: brand.t.suggestSend }).click();
+  await expect(page.getByText(brand.t.thanks).last()).toBeVisible();
+});
+
+test("share falls back to a selectable text box when share and clipboard both fail", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "share", { value: () => Promise.reject(new Error("no")), configurable: true });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: () => Promise.reject(new Error("no")) }, configurable: true });
+  });
+  await playRound(page);
+  await page.getByRole("button", { name: brand.t.share }).click();
+  const box = page.getByLabel(brand.t.shareBoxLabel);
+  await expect(box).toHaveValue(new RegExp(`^${brand.name} #1\\n\\d+\\n\\n`));
+});
+
 test("a rejected guess shows the message and the clock keeps running", async ({ page }) => {
   await page.goto("/play");
   await typeAnswer(page, "хлебушек");
@@ -78,6 +154,36 @@ test("practice runs the same flow on day 0", async ({ page }) => {
   await typeAnswer(page, "Земля");
   await expect(page.getByTestId("scored-points")).toHaveText(brand.t.points(LEVEL_POINTS.obvious));
   expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("run:")))).toEqual(["run:0"]);
+});
+
+test("practice results have no share button and leave the logbook alone", async ({ page }) => {
+  await page.route("**/api/finish", (route) =>
+    route.fulfill({ json: { total: 70, perQ: Array(7).fill(10), counted: true, stats: { n: 1, buckets: Array(20).fill(0), betterThan: null }, picks: [] } }),
+  );
+  await page.goto("/practice");
+  await page.evaluate(() => {
+    const run = { day: 0, runId: crypto.randomUUID(), slot: 6, phase: "scored", results: Array.from({ length: 7 }, (_, slot) => ({ slot, canonical: "Земля", level: "obvious", points: 10 })), receipts: Array(7).fill("r") };
+    localStorage.setItem("run:0", JSON.stringify(run));
+  });
+  await page.reload();
+  await page.getByRole("button", { name: brand.t.finish }).click();
+  await expect(page.getByTestId("total")).toHaveText("70");
+  await expect(page.getByRole("button", { name: brand.t.share })).toHaveCount(0);
+  await expect(page.getByTestId("logbook")).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem("history"))).toBeNull();
+});
+
+test("with 50+ finishers the chart replaces the first-players text and marks your bucket", async ({ page }) => {
+  await page.route("**/api/finish", (route) =>
+    route.fulfill({ json: { total: 100, perQ: [10, 10, 10, 10, 10, 10, 40], counted: true, stats: { n: 80, buckets: Array.from({ length: 20 }, (_, i) => i), betterThan: 42 }, picks: [] } }),
+  );
+  await seedRun(page, savedRun(1));
+  await page.goto("/play");
+  await page.getByRole("button", { name: brand.t.finish }).click();
+  await expect(page.getByTestId("better-than")).toHaveText(brand.t.betterThan(42));
+  await expect(page.getByTestId("score-chart").locator("li")).toHaveCount(20);
+  await expect(page.locator("[data-you='1']")).toHaveCount(1);
+  await expect(page.getByTestId("first-players")).toHaveCount(0);
 });
 
 test("home shows the round, the next-round countdown and how-to-play once", async ({ page }) => {

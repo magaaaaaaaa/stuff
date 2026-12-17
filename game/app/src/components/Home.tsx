@@ -4,15 +4,10 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { brand } from "@/brand/brand";
 import { fetchDay, type DayInfo } from "@/client/api";
+import { clock } from "@/client/clock";
 import { loadRun } from "@/client/runState";
 import { HowToPlay } from "@/components/HowToPlay";
 import { SettingsPanel } from "@/components/SettingsPanel";
-
-function clock(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(Math.floor(s / 3600))}:${p(Math.floor((s % 3600) / 60))}:${p(s % 60)}`;
-}
 
 export function Home() {
   const [info, setInfo] = useState<DayInfo | null | undefined>(undefined); // undefined = loading, null = failed

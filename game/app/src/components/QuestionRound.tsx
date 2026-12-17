@@ -9,7 +9,7 @@ import { chooseRun, clearRun, freshRun, saveRun, type FinishResponse, type RunSt
 import { useSettings } from "@/client/useSettings";
 import { Countdown } from "@/components/Countdown";
 import { LevelLadder } from "@/components/LevelLadder";
-import { ResultsStub } from "@/components/ResultsStub";
+import { Results } from "@/components/Results";
 import { ANSWER_MS, PREVIEW_MS } from "@/lib/timing";
 import type { Level } from "@/lib/scoring";
 
@@ -149,15 +149,22 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
         const b = res.body;
         if (res.status === 200 && b && (b.status === "accepted" || b.status === "closed")) {
           const accepted = b.status === "accepted";
-          update((c) => ({
-            ...c,
-            phase: "scored",
-            results: [
-              ...c.results.filter((x) => x.slot !== slot),
-              { slot, canonical: accepted ? b.canonical : null, level: accepted ? b.level : null, points: accepted ? b.points : 0 },
-            ],
-            receipts: Object.assign([...c.receipts], { [slot]: b.receipt }),
-          }));
+          update((c): RunState => {
+            const lastRejected = c.results.find((x) => x.slot === slot)?.lastRejected;
+            const scored = {
+              slot,
+              canonical: accepted ? b.canonical : null,
+              level: accepted ? b.level : null,
+              points: accepted ? b.points : 0,
+              ...(lastRejected !== undefined ? { lastRejected } : {}),
+            };
+            return {
+              ...c,
+              phase: "scored",
+              results: [...c.results.filter((x) => x.slot !== slot), scored],
+              receipts: Object.assign([...c.receipts], { [slot]: b.receipt }),
+            };
+          });
           setNotice(null);
           setSuggest(null);
           setFinalFailed(false);
@@ -170,6 +177,13 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
         }
         if (res.status === 200 && b?.status === "rejected") {
           setSuggest(null);
+          const rejected = typed.trim();
+          if (rejected) {
+            update((c) => {
+              const prev = c.results.find((x) => x.slot === slot) ?? { slot, canonical: null, level: null, points: 0 };
+              return { ...c, results: [...c.results.filter((x) => x.slot !== slot), { ...prev, lastRejected: rejected }] };
+            });
+          }
           setNotice({ kind: "rejected", text: brand.t.rejected });
           if (settingsRef.current.clearOnReject) setInput("");
           return;
@@ -309,7 +323,7 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
   if (run.phase === "done")
     return (
       <main className="page">
-        <ResultsStub run={run} onPlayAgain={practice ? playAgain : undefined} />
+        <Results run={run} onPlayAgain={practice ? playAgain : undefined} />
         {homeLink}
       </main>
     );
