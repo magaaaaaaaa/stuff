@@ -191,3 +191,7 @@ select { font: inherit; padding: 0.25rem; }
 .editor-badge { font-size: 0.8em; border: 1px solid currentColor; padding: 0 6px; }
 .editor-ack { flex-direction: row !important; align-items: center; }
 .editor-ack input { width: auto; }
+.editor-banner-red { background: #b00020; color: #fff; padding: 8px; font-weight: 600; }
+.editor-warnings { color: #8a5a00; }
+.editor-slots { list-style: none; display: flex; flex-direction: column; gap: 4px; padding: 0; }
+.editor-slots select { max-width: 40em; }

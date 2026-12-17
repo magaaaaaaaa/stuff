@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { setDb, type Db } from "@/db/client";
-import { answers, daySlots, questions } from "@/db/schema";
+import { answers, daySlots, questions, reports, suggestions } from "@/db/schema";
 import { makeTestDb } from "@/db/testdb";
 import { normalize } from "@/lib/match/normalize";
 import type { Level } from "@/lib/scoring";
@@ -48,6 +48,10 @@ const onePUT = (await import("@/app/api/editor/questions/[id]/route")).PUT;
 const testPOST = (await import("@/app/api/editor/questions/[id]/test/route")).POST;
 const approvePOST = (await import("@/app/api/editor/questions/[id]/approve/route")).POST;
 const importPOST = (await import("@/app/api/editor/import/route")).POST;
+const daysGET = (await import("@/app/api/editor/days/route")).GET;
+const dayPUT = (await import("@/app/api/editor/days/[day]/route")).PUT;
+const inboxGET = (await import("@/app/api/editor/inbox/route")).GET;
+const inboxPOST = (await import("@/app/api/editor/inbox/[id]/route")).POST;
 
 process.env.LAUNCH_DATE = "2027-02-01"; // day 1 = 2027-02-01 Astana
 const TODAY2 = Date.parse("2027-02-02T10:00:00Z"); // day 2
@@ -466,5 +470,219 @@ describe("editor API", () => {
     expect((await oneGET(req("/api/editor/questions/99999", { headers: h }), ctx(99999))).status).toBe(404);
     const levelClever = { text: "т", type: "category", answers: [{ canonical: "а", level: "clever" }] };
     expect((await onePUT(req(`/api/editor/questions/${id}`, { method: "PUT", headers: { ...h, "content-type": "application/json" }, body: JSON.stringify(levelClever) }), ctx(id))).status).toBe(400);
+  });
+});
+
+describe("editor calendar and inbox", () => {
+  const h = () => ({ cookie: `editor_session=${makeSession()}`, "content-type": "application/json" });
+  const dctx = (day: number | string) => ({ params: Promise.resolve({ day: String(day) }) });
+  const ictx = (id: number | string) => ({ params: Promise.resolve({ id: String(id) }) });
+  const put = (day: number, versionIds: unknown) =>
+    dayPUT(new Request(`http://localhost/api/editor/days/${day}`, { method: "PUT", headers: h(), body: JSON.stringify({ versionIds }) }), dctx(day));
+  const act = (id: number, body: unknown) =>
+    inboxPOST(new Request(`http://localhost/api/editor/inbox/${id}`, { method: "POST", headers: h(), body: JSON.stringify(body) }), ictx(id));
+  const getDays = async () => (await daysGET(new Request("http://localhost/api/editor/days", { headers: h() }))).json() as Promise<any>;
+  const getInbox = async () => (await inboxGET(new Request("http://localhost/api/editor/inbox", { headers: h() }))).json() as Promise<any>;
+
+  const savedLaunch = process.env.LAUNCH_DATE;
+  beforeAll(() => {
+    process.env.EDITOR_PASSWORD = "correct horse";
+    // Today is day 10.
+    process.env.LAUNCH_DATE = new Date(Date.now() + 5 * 3600_000 - 9 * 86_400_000).toISOString().slice(0, 10);
+  });
+  afterAll(() => {
+    process.env.LAUNCH_DATE = savedLaunch;
+  });
+
+  async function approvedSeven(): Promise<{ ids: number[]; versions: number[] }> {
+    const ids: number[] = [];
+    const versions: number[] = [];
+    for (let i = 0; i < 7; i++) {
+      const id = await makeQuestion();
+      expect((await approveQuestion(id)).ok).toBe(true);
+      ids.push(id);
+      versions.push(await versionOf(id));
+    }
+    return { ids, versions };
+  }
+
+  it("PUT a future day stores 7 slots in order and invalidates the day cache", async () => {
+    const { versions } = await approvedSeven();
+    expect(await getDay(12)).toBeNull(); // warms a null entry
+    const res = await put(12, versions);
+    expect(res.status).toBe(200);
+    const rows = await db.select().from(daySlots).where(eq(daySlots.day, 12)).orderBy(daySlots.slot);
+    expect(rows.map((r) => r.versionId)).toEqual(versions);
+    expect((await getDay(12))!.map((q) => q.versionId)).toEqual(versions);
+    // Replacing keeps exactly 7 rows.
+    expect((await put(12, [...versions].reverse())).status).toBe(200);
+    expect(await db.select().from(daySlots).where(eq(daySlots.day, 12))).toHaveLength(7);
+  });
+
+  it("refuses today and the past with 409, but allows practice (day 0)", async () => {
+    const { versions } = await approvedSeven();
+    expect((await put(10, versions)).status).toBe(409);
+    expect((await put(3, versions)).status).toBe(409);
+    expect((await put(0, versions)).status).toBe(200);
+    expect((await put(11, versions)).status).toBe(200);
+  });
+
+  it("answers 401 without a session and 403 cross-site", async () => {
+    const noAuth = await dayPUT(new Request("http://localhost/api/editor/days/20", { method: "PUT", body: "{}" }), dctx(20));
+    expect(noAuth.status).toBe(401);
+    expect((await daysGET(new Request("http://localhost/api/editor/days"))).status).toBe(401);
+    expect((await inboxGET(new Request("http://localhost/api/editor/inbox"))).status).toBe(401);
+    const cross = await dayPUT(
+      new Request("http://localhost/api/editor/days/20", { method: "PUT", headers: { ...h(), "sec-fetch-site": "cross-site" }, body: "{}" }),
+      dctx(20),
+    );
+    expect(cross.status).toBe(403);
+  });
+
+  it("rejects unapproved, stale, duplicate, unknown and wrong-count lists with 400", async () => {
+    const { ids, versions } = await approvedSeven();
+    const draftId = await makeQuestion();
+    expect((await put(13, [...versions.slice(0, 6), await versionOf(draftId)])).status).toBe(400);
+    expect((await put(13, versions.slice(0, 6))).status).toBe(400);
+    expect((await put(13, [...versions, versions[0]])).status).toBe(400);
+    expect((await put(13, [...versions.slice(0, 6), 999999])).status).toBe(400);
+    expect((await put(13, [...versions.slice(0, 6), versions[0]])).status).toBe(400); // same question twice
+    expect((await put(-1, versions)).status).toBe(400);
+    expect((await put(13, "nope")).status).toBe(400);
+
+    // A question edited and re-approved: its old version is no longer the newest approved one.
+    const q = (await getQuestion(ids[0]))!;
+    await saveQuestion(ids[0], { text: "Новая", type: q.type, answers: q.answers });
+    expect((await approveQuestion(ids[0])).ok).toBe(true);
+    expect((await put(13, versions)).status).toBe(400);
+    expect((await put(13, [await versionOf(ids[0]), ...versions.slice(1)])).status).toBe(200);
+    // An unapproved newer working copy does not make the approved one stale.
+    const q2 = (await getQuestion(ids[1]))!;
+    await saveQuestion(ids[1], { text: "Черновик правки", type: q2.type, answers: q2.answers });
+    expect((await put(14, [await versionOf(ids[0]), ...versions.slice(1)])).status).toBe(200);
+  });
+
+  it("GET days lists day 0 and 60 days, buffer, mix warnings and the approved picker", async () => {
+    await db.delete(daySlots);
+    const { versions } = await approvedSeven();
+    for (const d of [11, 12, 13, 15]) expect((await put(d, versions)).status).toBe(200);
+    const body = await getDays();
+    expect(body.today).toBe(10);
+    expect(body.days[0].day).toBe(0);
+    expect(body.days.slice(1).map((d: any) => d.day)).toEqual(Array.from({ length: 60 }, (_, i) => 11 + i));
+    expect(body.bufferDays).toBe(3);
+    expect(body.lowBuffer).toBe(true);
+    const d11 = body.days.find((d: any) => d.day === 11);
+    expect(d11.slots).toHaveLength(7);
+    expect(d11.slots[0]).toMatchObject({ versionId: versions[0], type: "category" });
+    expect(d11.warnings).toHaveLength(2); // seven "category": one type, more than 2 of it
+    expect(body.days.find((d: any) => d.day === 14).slots).toEqual([]);
+    expect(body.approved.map((a: any) => a.versionId)).toEqual(expect.arrayContaining(versions));
+  });
+
+  it("no red banner at 14 buffer days", async () => {
+    await db.delete(daySlots);
+    const { versions } = await approvedSeven();
+    for (let d = 11; d < 25; d++) expect((await put(d, versions)).status).toBe(200);
+    const body = await getDays();
+    expect(body.bufferDays).toBe(14);
+    expect(body.lowBuffer).toBe(false);
+  });
+
+  async function reportOn(qid: number, typed: string, day = 5, slot = 2): Promise<number> {
+    const [row] = await db.insert(reports).values({ day, slot, versionId: await versionOf(qid), typed }).returning({ id: reports.id });
+    return row.id;
+  }
+
+  it("inbox groups identical typed texts per question with a count", async () => {
+    await db.delete(reports);
+    const a = await makeQuestion();
+    const b = await makeQuestion();
+    for (let i = 0; i < 30; i++) await reportOn(a, "Нью Йорк");
+    await reportOn(a, "Бостон");
+    await reportOn(b, "Нью Йорк");
+    const body = await getInbox();
+    const ga = body.groups.find((g: any) => g.questionId === a);
+    expect(ga.rows).toHaveLength(2);
+    expect(ga.rows.find((r: any) => r.typed === "Нью Йорк")).toMatchObject({ count: 30, day: 5, slot: 2 });
+    expect(ga.rows.find((r: any) => r.typed === "Бостон").count).toBe(1);
+    expect(ga.answers.length).toBe(5);
+    expect(body.groups.find((g: any) => g.questionId === b).rows[0].count).toBe(1);
+  });
+
+  it("inbox lists suggestions and can dismiss one", async () => {
+    await db.delete(suggestions);
+    const [s] = await db.insert(suggestions).values({ text: "Вопрос про реки" }).returning({ id: suggestions.id });
+    expect((await getInbox()).suggestions.map((x: any) => x.text)).toEqual(["Вопрос про реки"]);
+    expect((await act(s.id, { target: "suggestion", action: "add_alias", answerId: 1 })).status).toBe(400);
+    expect((await act(s.id, { target: "suggestion", action: "dismiss" })).status).toBe(200);
+    expect((await getInbox()).suggestions).toEqual([]);
+  });
+
+  it("add_alias goes through copy-on-write: approved version untouched, status review, report handled", async () => {
+    await db.delete(reports);
+    const id = await makeQuestion();
+    expect((await approveQuestion(id)).ok).toBe(true);
+    const v1 = await versionOf(id);
+    const before = await db.select().from(answers).where(eq(answers.versionId, v1));
+    const tx = before.find((x) => x.canonical === "Техас")!;
+    const r1 = await reportOn(id, "Техасс");
+    const r2 = await reportOn(id, "Техасс");
+    const other = await reportOn(id, "Другое");
+    const res = await act(r1, { action: "add_alias", answerId: tx.id });
+    expect(res.status).toBe(200);
+    expect(await db.select().from(answers).where(eq(answers.versionId, v1))).toEqual(before);
+    const q = (await getQuestion(id))!;
+    expect(q.status).toBe("review");
+    expect(q.version).toMatchObject({ approved: false });
+    expect(q.version!.id).not.toBe(v1);
+    expect(q.answers.find((a) => a.canonical === "Техас")!.aliases).toEqual(["Техасс"]);
+    const rows = await db.select().from(reports);
+    expect(rows.find((r) => r.id === r1)!.status).toBe("handled");
+    expect(rows.find((r) => r.id === r2)!.status).toBe("handled"); // the identical rows go with it
+    expect(rows.find((r) => r.id === other)!.status).toBe("new");
+    expect((await act(r1, { action: "dismiss" })).status).toBe(409);
+  });
+
+  it("add_alias refuses an answer of another question", async () => {
+    await db.delete(reports);
+    const a = await makeQuestion();
+    const b = await makeQuestion();
+    const foreign = (await getQuestion(b))!.answers[0].id;
+    const r = await reportOn(a, "что-то");
+    expect((await act(r, { action: "add_alias", answerId: foreign })).status).toBe(400);
+    expect((await act(r, { action: "add_alias" })).status).toBe(400);
+    expect((await db.select().from(reports).where(eq(reports.id, r)))[0].status).toBe("new");
+  });
+
+  it("add_answer adds the typed text at the given level (default deep), never as gem", async () => {
+    await db.delete(reports);
+    const id = await makeQuestion();
+    expect((await approveQuestion(id)).ok).toBe(true);
+    const r1 = await reportOn(id, "Невада");
+    const r2 = await reportOn(id, "Юта");
+    expect((await act(r1, { action: "add_answer" })).status).toBe(200);
+    expect((await act(r2, { action: "add_answer", level: "rare" })).status).toBe(200);
+    const q = (await getQuestion(id))!;
+    expect(q.status).toBe("review");
+    expect(q.answers.find((a) => a.canonical === "Невада")).toMatchObject({ level: "deep" });
+    expect(q.answers.find((a) => a.canonical === "Юта")).toMatchObject({ level: "rare" });
+    expect(q.answers).toHaveLength(7);
+    const r3 = await reportOn(id, "Орегон");
+    expect((await act(r3, { action: "add_answer", level: "gem" })).status).toBe(400);
+    expect((await act(r3, { action: "add_answer", level: "clever" })).status).toBe(400);
+  });
+
+  it("dismiss only marks the report", async () => {
+    await db.delete(reports);
+    const id = await makeQuestion();
+    expect((await approveQuestion(id)).ok).toBe(true);
+    const v = await versionOf(id);
+    const r = await reportOn(id, "мусор");
+    expect((await act(r, { action: "dismiss" })).status).toBe(200);
+    expect((await db.select().from(reports).where(eq(reports.id, r)))[0].status).toBe("dismissed");
+    expect(await versionOf(id)).toBe(v);
+    expect((await getQuestion(id))!.status).toBe("approved");
+    expect((await act(99999, { action: "dismiss" })).status).toBe(404);
   });
 });

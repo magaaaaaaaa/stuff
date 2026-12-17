@@ -26,7 +26,8 @@ export function QuestionList() {
     <main className="editor">
       <h1>{editorT.list.heading}</h1>
       <p>
-        <Link href="/editor/import">{editorT.list.import}</Link>
+        <Link href="/editor/import">{editorT.list.import}</Link> · <Link href="/editor/calendar">{editorT.calendar.nav}</Link> ·{" "}
+        <Link href="/editor/inbox">{editorT.inbox.nav}</Link>
       </p>
       <div role="group" className="editor-filters">
         {FILTERS.map((f) => (
