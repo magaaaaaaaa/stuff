@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { brand } from "@/brand/brand";
 import { getJson } from "@/client/api";
 import { getDeviceId } from "@/client/device";
@@ -22,13 +22,17 @@ export function AnswerReveal({ day, slot, result, count }: { day: number; slot: 
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const requestId = useRef(0);
+
   const load = useCallback(
     async (lvl: Level | "", from: number) => {
+      const id = ++requestId.current;
       setBusy(true);
       setError(false);
       const q = new URLSearchParams({ day: String(day), deviceId: getDeviceId(), slot: String(slot), page: String(from / PAGE) });
       if (lvl) q.set("level", lvl);
       const res = await getJson<Page>(`/api/reveal?${q}`);
+      if (id !== requestId.current) return; // a newer request (another level) superseded this one
       setBusy(false);
       if (res.status !== 200 || !res.body) return setError(true);
       const page = res.body;
@@ -74,7 +78,7 @@ export function AnswerReveal({ day, slot, result, count }: { day: number; slot: 
         <div id={id}>
           <label>
             {brand.t.filterByLevel}{" "}
-            <select value={level} onChange={(e) => changeLevel(e.target.value)}>
+            <select value={level} disabled={busy} onChange={(e) => changeLevel(e.target.value)}>
               <option value="">{brand.t.levelFilterAll}</option>
               {LEVELS.map((l) => (
                 <option key={l} value={l}>{brand.levelNames[l]}</option>

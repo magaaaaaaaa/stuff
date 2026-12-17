@@ -186,6 +186,35 @@ test("with 50+ finishers the chart replaces the first-players text and marks you
   await expect(page.getByTestId("first-players")).toHaveCount(0);
 });
 
+test("a late /reveal response for an old level does not overwrite the new level's list", async ({ page }) => {
+  const rows = (level: string, n: number) => Array.from({ length: n }, (_, i) => ({ canonical: `${level}-${i}`, level, note: null, count: 1 }));
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  await page.route("**/api/reveal?*", async (route) => {
+    const level = new URL(route.request().url()).searchParams.get("level");
+    if (level === "gem") return route.fulfill({ json: { answers: rows("gem", 1), total: 1 } });
+    await held;
+    return route.fulfill({ json: { answers: rows("obvious", 100), total: 250 } });
+  });
+  await page.route("**/api/finish", (route) =>
+    route.fulfill({ json: { total: 70, perQ: Array(7).fill(10), counted: true, stats: { n: 1, buckets: Array(20).fill(0), betterThan: null }, picks: [] } }),
+  );
+  await seedRun(page, savedRun(1));
+  await page.goto("/play");
+  await page.getByRole("button", { name: brand.t.finish }).click();
+  const first = page.getByTestId("reveal").first();
+  await first.getByRole("button", { name: brand.t.showAllAnswers }).click(); // unfiltered request is held
+  const select = first.getByLabel(brand.t.filterByLevel);
+  await expect(select).toBeDisabled();
+  await select.selectOption("gem", { force: true }); // switch level while the first request is still in flight
+  await expect(first.getByTestId("accepted-list").locator("li")).toHaveCount(1);
+  release();
+  await page.waitForTimeout(500);
+  await expect(first.getByTestId("accepted-list").locator("li")).toHaveCount(1);
+  await expect(first.getByTestId("accepted-list")).toContainText("gem-0");
+  await expect(first.getByRole("button", { name: brand.t.showMore })).toHaveCount(0);
+});
+
 test("home shows the round, the next-round countdown and how-to-play once", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("dialog", { name: brand.t.howToPlayTitle })).toBeVisible();
