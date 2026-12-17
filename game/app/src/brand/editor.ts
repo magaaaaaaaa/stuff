@@ -52,6 +52,7 @@ export const editorT = {
     approved: "Утверждено",
     approveHint: "Утверждает сохранённую версию",
     editedCopy: "Утверждённый вопрос: правка создаст новую версию",
+    warnings: "Предупреждения",
     ackExact: (probe: string, canonical: string) => `«${probe}» принимается как «${canonical}» — это правда ответ`,
     typeNames: {
       filter: "Фильтр",
@@ -92,7 +93,7 @@ export const editorT = {
     noObvious: "Нет ни одного ответа с уровнем obvious",
     collision: (key: string, names: string[]) => `Ключ «${key}» совпадает у ответов: ${names.map((n) => `«${n}»`).join(", ")}`,
     nearKeys: (a: string, b: string, keyA: string, keyB: string) =>
-      `Ключи ответов «${a}» («${keyA}») и «${b}» («${keyB}») отличаются на одну опечатку`,
+      `Внимание: ключи ответов «${a}» («${keyA}») и «${b}» («${keyB}») отличаются на одну опечатку (не блокирует)`,
     correctionHit: (probe: string, canonical: string) => `Пробная строка «${probe}» исправляется до «${canonical}»`,
     exactHit: (probe: string, canonical: string) => `Пробная строка «${probe}» принимается как «${canonical}»: подтвердите, что это правда ответ`,
     changedMeanwhile: "Вопрос изменился во время утверждения, повторите",

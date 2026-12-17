@@ -171,14 +171,16 @@ describe("approveQuestion", () => {
     expect(!r.ok && r.errors.join("|")).toContain("«вашингтон»");
   });
 
-  it("blocks answers whose keys differ by one typo", async () => {
+  it("approves answers one typo apart (Иран/Ирак) and reports a warning", async () => {
     const id = await makeQuestion([
-      { text: "Калифорния", level: "obvious" },
-      { text: "Калифорни", level: "solid" },
+      { text: "Иран", level: "obvious" },
+      { text: "Ирак", level: "solid" },
       { text: "Жемчуг", level: "gem", note: "n" },
     ]);
     const r = await approveQuestion(id, { now: TODAY2 });
-    expect(!r.ok && r.errors.join("|")).toContain("опечатк");
+    expect(r.ok).toBe(true);
+    expect(r.ok && r.warnings.join("|")).toMatch(/Иран.*Ирак|Ирак.*Иран/);
+    expect((await getQuestion(id))!.version!.approved).toBe(true);
   });
 
   it("surfaces a sidecar outage as an error (route: 503)", async () => {
@@ -212,9 +214,11 @@ describe("approveQuestion", () => {
       { day: 1, slot: 0, versionId: v1 },
       { day: 2, slot: 0, versionId: v1 }, // today
       { day: 3, slot: 0, versionId: v1 },
+      { day: 0, slot: 0, versionId: v1 }, // practice
     ]);
     const approvedAnswers = await db.select().from(answers).where(eq(answers.versionId, v1));
     expect((await getDay(3))![0].versionId).toBe(v1); // warm the cache
+    expect((await getDay(0))![0].versionId).toBe(v1);
 
     const q = (await getQuestion(id))!;
     const edited = q.answers.map((a) => ({ ...a, level: a.canonical === "Техас" ? ("rare" as const) : a.level }));
@@ -227,14 +231,17 @@ describe("approveQuestion", () => {
     expect((await getQuestion(id))!.version).toMatchObject({ version: 2, approved: false });
 
     const r = await approveQuestion(id, { now: TODAY2 });
-    expect(r).toEqual({ ok: true, versionId: v2 });
+    expect(r).toEqual({ ok: true, versionId: v2, warnings: [] });
     const slots = await db.select().from(daySlots).orderBy(daySlots.day);
     const byDay = Object.fromEntries(slots.map((s) => [s.day, s.versionId]));
     expect(byDay[1]).toBe(v1);
     expect(byDay[2]).toBe(v1);
     expect(byDay[3]).toBe(v2);
+    expect(byDay[0]).toBe(v2); // practice is repointed too
     expect((await getDay(3))![0].versionId).toBe(v2); // cache was invalidated
+    expect((await getDay(0))![0].versionId).toBe(v2);
     invalidateDay(3);
+    invalidateDay(0);
   });
 
   it("is idempotent for an already approved version", async () => {

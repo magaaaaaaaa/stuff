@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, ne } from "drizzle-orm";
+import { and, asc, eq, gt, ne, or } from "drizzle-orm";
 import { editorT } from "@/brand/editor";
 import { getDb } from "@/db/client";
 import { answers, daySlots, questions, questionVersions } from "@/db/schema";
@@ -10,8 +10,8 @@ import { ackKey, exploitHits, type ExactAck, type ExploitHit } from "./exploit";
 import { getQuestion } from "./questions";
 
 export type ApproveResult =
-  | { ok: true; versionId: number }
-  | { ok: false; errors: string[]; pendingExacts?: ExploitHit[] };
+  | { ok: true; versionId: number; warnings: string[] }
+  | { ok: false; errors: string[]; warnings: string[]; pendingExacts?: ExploitHit[] };
 
 const t = editorT.approve;
 
@@ -23,8 +23,8 @@ function fingerprint(rows: { id: number; canonical: string; aliases: string[]; l
 
 /**
  * Approves the question's working version: checks it, stores the match keys on every answer, stamps
- * `approved_at`, and repoints scheduled days after today (days up to and including today keep the
- * version they already hold, so a running round never changes under players). `acknowledged` lists the
+ * `approved_at`, and repoints scheduled days after today and the practice round (day 0); days 1..today keep the
+ * version they already hold, so a running round never changes under players. `acknowledged` lists the
  * exploit-check exact hits the editor ticked as real answers.
  */
 export async function approveQuestion(
@@ -32,12 +32,13 @@ export async function approveQuestion(
   opts: { acknowledged?: ExactAck[]; now?: number } = {},
 ): Promise<ApproveResult> {
   const q = await getQuestion(questionId);
-  if (!q) return { ok: false, errors: [t.notFound] };
-  if (!q.version) return { ok: false, errors: [t.noVersion] };
-  if (q.version.approved) return { ok: true, versionId: q.version.id };
+  if (!q) return { ok: false, errors: [t.notFound], warnings: [] };
+  if (!q.version) return { ok: false, errors: [t.noVersion], warnings: [] };
+  if (q.version.approved) return { ok: true, versionId: q.version.id, warnings: [] };
   const versionId = q.version.id;
 
   const errors: string[] = [];
+  const warnings: string[] = [];
   if (q.answers.length === 0) errors.push(t.noAnswers);
   const gems = q.answers.filter((a) => a.level === "gem");
   if (gems.length !== 1) errors.push(t.gemCount(gems.length));
@@ -67,7 +68,7 @@ export async function approveQuestion(
     for (const c of conflicts) if (c.distance === 0) share(c.keyA, [c.a, c.b]);
     for (const [key, ids] of shared) errors.push(t.collision(key, [...ids].sort((x, y) => x - y).map((id) => name.get(id) ?? String(id))));
     for (const c of conflicts) {
-      if (c.distance === 1) errors.push(t.nearKeys(name.get(c.a) ?? String(c.a), name.get(c.b) ?? String(c.b), c.keyA, c.keyB));
+      if (c.distance === 1) warnings.push(t.nearKeys(name.get(c.a) ?? String(c.a), name.get(c.b) ?? String(c.b), c.keyA, c.keyB));
     }
 
     const hits = await exploitHits({ questionId, answers: infos, keys });
@@ -77,7 +78,7 @@ export async function approveQuestion(
     for (const h of open) errors.push(t.exactHit(h.probe, h.canonical));
     if (open.length) pendingExacts = open;
   }
-  if (errors.length) return { ok: false, errors, ...(pendingExacts ? { pendingExacts } : {}) };
+  if (errors.length) return { ok: false, errors, warnings, ...(pendingExacts ? { pendingExacts } : {}) };
 
   const today = currentDay(opts.now);
   const snapshot = fingerprint(q.answers);
@@ -99,13 +100,13 @@ export async function approveQuestion(
       .select({ day: daySlots.day, slot: daySlots.slot })
       .from(daySlots)
       .innerJoin(questionVersions, eq(questionVersions.id, daySlots.versionId))
-      .where(and(eq(questionVersions.questionId, questionId), gt(daySlots.day, today), ne(daySlots.versionId, versionId)));
+      .where(and(eq(questionVersions.questionId, questionId), or(gt(daySlots.day, today), eq(daySlots.day, 0)), ne(daySlots.versionId, versionId)));
     for (const s of stale) {
       await tx.update(daySlots).set({ versionId }).where(and(eq(daySlots.day, s.day), eq(daySlots.slot, s.slot)));
     }
     return [...new Set(stale.map((s) => s.day))];
   });
-  if (days === null) return { ok: false, errors: [t.changedMeanwhile] };
+  if (days === null) return { ok: false, errors: [t.changedMeanwhile], warnings: [] };
   for (const d of days) invalidateDay(d);
-  return { ok: true, versionId };
+  return { ok: true, versionId, warnings };
 }

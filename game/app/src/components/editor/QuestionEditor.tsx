@@ -41,6 +41,7 @@ export function QuestionEditor({ id }: { id: number }) {
   const [rows, setRows] = useState<Row[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [pending, setPending] = useState<Hit[]>([]);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [guess, setGuess] = useState("");
@@ -103,20 +104,23 @@ export function QuestionEditor({ id }: { id: number }) {
   async function approve() {
     setBusy(true);
     setErrors([]);
+    setWarnings([]);
     setPending([]);
     if (await save()) {
       const acknowledged = pending.filter((h) => ticked.has(`${h.answerId}\u0000${h.probe}`)).map((h) => ({ probe: h.probe, answerId: h.answerId }));
-      const r = await editorFetch<{ ok: boolean; versionId?: number; errors?: string[]; pendingExacts?: Hit[]; message?: string }>(
+      const r = await editorFetch<{ ok: boolean; versionId?: number; errors?: string[]; warnings?: string[]; pendingExacts?: Hit[]; message?: string }>(
         `/api/editor/questions/${id}/approve`,
         "POST",
         { acknowledged },
       );
       if (r.status === 200 && r.body?.ok) {
         setMessage(t.approved);
+        setWarnings(r.body.warnings ?? []);
         const fresh = await editorFetch<Loaded>(`/api/editor/questions/${id}`);
         if (fresh.status === 200 && fresh.body) apply(fresh.body);
       } else if (r.status === 422 && r.body) {
         setErrors(r.body.errors ?? []);
+        setWarnings(r.body.warnings ?? []);
         setPending(r.body.pendingExacts ?? []);
         setTicked(new Set());
       } else {
@@ -213,6 +217,11 @@ export function QuestionEditor({ id }: { id: number }) {
       {errors.length > 0 && (
         <ul role="alert" className="editor-error" data-testid="approve-errors">
           {errors.map((e, i) => <li key={i}>{e}</li>)}
+        </ul>
+      )}
+      {warnings.length > 0 && (
+        <ul className="editor-muted" data-testid="approve-warnings" aria-label={t.warnings}>
+          {warnings.map((w, i) => <li key={i}>{w}</li>)}
         </ul>
       )}
       {pending.map((h) => {
