@@ -19,6 +19,22 @@ if [ -z "${E2E_DATABASE_URL:-}" ] && ! PGPASSWORD=game psql -h localhost -U game
   su postgres -c "psql -v ON_ERROR_STOP=0 -c \"create role game login password 'game' superuser\" -c 'create database game_e2e owner game'" >/dev/null
 fi
 
+# The editor e2e needs the real match-key sidecar and a password.
+export EDITOR_PASSWORD="${EDITOR_PASSWORD:-e2e-editor-password}"
+SIDECAR_PORT="${SIDECAR_PORT:-8001}"
+export SIDECAR_URL="${SIDECAR_URL:-http://localhost:${SIDECAR_PORT}}"
+SIDECAR_DIR="$(cd ../sidecar && pwd)"
+if [ ! -x "$SIDECAR_DIR/.venv/bin/uvicorn" ]; then
+  echo "creating the sidecar virtualenv"
+  python3 -m venv "$SIDECAR_DIR/.venv"
+  "$SIDECAR_DIR/.venv/bin/pip" install -q -r "$SIDECAR_DIR/requirements.txt"
+fi
+(cd "$SIDECAR_DIR" && exec .venv/bin/uvicorn app.main:app --port "$SIDECAR_PORT" --log-level warning) &
+SIDECAR_PID=$!
+trap 'kill "$SIDECAR_PID" 2>/dev/null || true' EXIT
+for _ in $(seq 1 60); do curl -sf "$SIDECAR_URL/health" >/dev/null && break; sleep 0.5; done
+curl -sf "$SIDECAR_URL/health" >/dev/null || { echo "sidecar did not start" >&2; exit 1; }
+
 npm run db:migrate
 npx tsx scripts/seed-dev.ts
 npx playwright test --trace off "$@"

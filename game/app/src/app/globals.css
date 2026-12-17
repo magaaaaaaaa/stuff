@@ -172,3 +172,22 @@ select { font: inherit; padding: 0.25rem; }
 .stars { display: flex; gap: 0.25rem; }
 .star { background: transparent; color: var(--accent); font-size: 1.6rem; padding: 0.1rem 0.4rem; border: 1px solid transparent; }
 .star[aria-pressed="true"] { border-color: var(--accent); }
+
+/* Editor (not player-facing) */
+.editor { max-width: 960px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.editor input, .editor textarea, .editor select { font: inherit; padding: 4px 6px; width: 100%; }
+.editor label { display: flex; flex-direction: column; gap: 4px; }
+.editor button { font: inherit; padding: 4px 10px; cursor: pointer; }
+.editor button[aria-pressed="true"] { font-weight: bold; outline: 2px solid currentColor; }
+.editor-error { color: #b00020; }
+.editor-muted { opacity: 0.6; }
+.editor-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.editor-list li { display: flex; gap: 12px; align-items: baseline; }
+.editor-filters, .editor-actions, .editor-levels, .editor-aliases { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.editor-group { border: 1px solid #8884; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.editor-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; border-top: 1px dashed #8886; padding-top: 6px; }
+.editor-row > input { width: 16em; }
+.editor-aliases input { width: 12em; }
+.editor-badge { font-size: 0.8em; border: 1px solid currentColor; padding: 0 6px; }
+.editor-ack { flex-direction: row !important; align-items: center; }
+.editor-ack input { width: auto; }
