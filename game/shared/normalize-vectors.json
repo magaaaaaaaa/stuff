@@ -278,5 +278,75 @@
     "in": "кот🐈",
     "out": "кот🐈",
     "note": "emoji is not covered by any rule and is kept unchanged"
+  },
+  {
+    "in": "нью йорк",
+    "out": "нью йорк",
+    "note": "em space U+2003"
+  },
+  {
+    "in": "нью　йорк",
+    "out": "нью йорк",
+    "note": "ideographic space U+3000"
+  },
+  {
+    "in": "нью йорк",
+    "out": "нью йорк",
+    "note": "line separator U+2028"
+  },
+  {
+    "in": "нью йорк",
+    "out": "нью йорк",
+    "note": "paragraph separator U+2029"
+  },
+  {
+    "in": "нью йорк",
+    "out": "нью йорк",
+    "note": "narrow no-break space U+202F"
+  },
+  {
+    "in": "ньюйорк",
+    "out": "нью йорк",
+    "note": "next line U+0085"
+  },
+  {
+    "in": "нью﻿йорк",
+    "out": "нью йорк",
+    "note": "BOM / zero width no-break space U+FEFF is whitespace"
+  },
+  {
+    "in": "﻿нью йорк﻿",
+    "out": "нью йорк",
+    "note": "U+FEFF trimmed at both ends"
+  },
+  {
+    "in": "нью​йорк",
+    "out": "ньюйорк",
+    "note": "zero width space U+200B is deleted, not a space"
+  },
+  {
+    "in": "нью\u001cйорк",
+    "out": "нью\u001cйорк",
+    "note": "U+001C is NOT whitespace: kept unchanged (Python str.split would differ)"
+  },
+  {
+    "in": "İ",
+    "out": "i̇",
+    "note": "dotted capital I lowercases to i + U+0307 (current behaviour)"
+  },
+  {
+    "in": "ΑΣ",
+    "out": "ας",
+    "note": "final sigma lowercases to ς (current behaviour)"
+  },
+  {
+    "in": "Σοφία",
+    "out": "σοφία",
+    "note": "initial sigma lowercases to σ"
+  },
+  {
+    "in": "é",
+    "out": "é",
+    "note": "Latin e + U+0301 composes to é under NFC and is kept"
   }
 ]
