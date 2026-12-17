@@ -103,3 +103,28 @@ describe("ipKey", () => {
     expect(ipKey("1.2.3.5")).not.toBe(k);
   });
 });
+
+describe("pruning cost", () => {
+  it("inserting with >10k live entries does not scan the maps", () => {
+    for (let i = 0; i < 10_500; i++) {
+      firstDeadline(`big${i}`, 0, i);
+      rateLimit(`bigk${i}`, 1, 60_000);
+    }
+    const iter = vi.spyOn(Map.prototype, Symbol.iterator);
+    for (let i = 0; i < 50; i++) {
+      firstDeadline(`more${i}`, 0, i);
+      rateLimit(`morek${i}`, 1, 60_000);
+    }
+    const scans = iter.mock.calls.length;
+    iter.mockRestore();
+    // at most one throttled window sweep plus cheap front-of-queue checks, never one per insert
+    expect(scans).toBeLessThan(60);
+  });
+  it("expired deadlines are evicted from the front and still treated as absent", () => {
+    vi.useFakeTimers();
+    firstDeadline("old", 0, 1);
+    vi.advanceTimersByTime(2 * 3600_000 + 1);
+    expect(firstDeadline("old", 0, 7)).toBe(7);
+    expect(firstDeadline("old", 0, 8)).toBe(7);
+  });
+});

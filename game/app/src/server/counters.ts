@@ -58,13 +58,15 @@ export function startFlusher(ms = 5000): void {
 
 // ---- rate limit ------------------------------------------------------------
 
-const SWEEP_AT = 10_000;
+const SWEEP_EVERY_MS = 10_000;
 const windows = new Map<string, { start: number; n: number; windowMs: number }>();
+let lastSweep = 0;
 
-function sweep<T>(map: Map<string, T>, expired: (v: T, now: number) => boolean): void {
-  if (map.size < SWEEP_AT) return;
-  const now = Date.now();
-  for (const [k, v] of map) if (expired(v, now)) map.delete(k);
+/** Windows have varying lengths, so expired ones are swept by time (at most one full scan per 10 s). */
+function sweepWindows(now: number): void {
+  if (now - lastSweep < SWEEP_EVERY_MS) return;
+  lastSweep = now;
+  for (const [k, v] of windows) if (now - v.start >= v.windowMs) windows.delete(k);
 }
 
 /** Fixed-window counter. Returns true while the caller is within `max` hits per window. */
@@ -72,7 +74,7 @@ export function rateLimit(key: string, max: number, windowMs: number): boolean {
   const now = Date.now();
   let w = windows.get(key);
   if (!w || now - w.start >= windowMs) {
-    sweep(windows, (v, t) => t - v.start >= v.windowMs);
+    sweepWindows(now);
     w = { start: now, n: 0, windowMs };
     windows.set(key, w);
   }
@@ -83,6 +85,7 @@ export function rateLimit(key: string, max: number, windowMs: number): boolean {
 // ---- first deadline --------------------------------------------------------
 
 const DEADLINE_TTL_MS = 2 * 3600_000;
+// Insertion-ordered with a uniform TTL, so expired entries are always at the front.
 const deadlines = new Map<string, { value: number; at: number }>();
 
 /** The first proposed deadline for (runId, q) wins for 2 h, so reopening a question cannot reset its clock. */
@@ -91,7 +94,11 @@ export function firstDeadline(runId: string, q: number, proposed: number): numbe
   const now = Date.now();
   const hit = deadlines.get(key);
   if (hit && now - hit.at < DEADLINE_TTL_MS) return hit.value;
-  sweep(deadlines, (v, t) => t - v.at >= DEADLINE_TTL_MS);
+  deadlines.delete(key); // re-insert at the back
+  for (const [k, v] of deadlines) {
+    if (now - v.at < DEADLINE_TTL_MS) break;
+    deadlines.delete(k);
+  }
   deadlines.set(key, { value: proposed, at: now });
   return proposed;
 }
