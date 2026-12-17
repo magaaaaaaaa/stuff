@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { setDb, type Db } from "@/db/client";
 import { pickCounts } from "@/db/schema";
 import { makeTestDb } from "@/db/testdb";
-import { firstDeadline, flushCounters, incPick, ipKey, rateLimit, startFlusher } from "./counters";
+import { firstDeadline, firstReceipt, flushCounters, incPick, ipKey, rateLimit, startFlusher } from "./counters";
 
 process.env.IP_SALT = "salt";
 let db: Db;
@@ -150,5 +150,22 @@ describe("pruning cost", () => {
     vi.advanceTimersByTime(2 * 3600_000 + 1);
     expect(firstDeadline("old", 0, 7)).toBe(7);
     expect(firstDeadline("old", 0, 8)).toBe(7);
+  });
+});
+
+describe("firstReceipt", () => {
+  it("returns the first locked value for 2 h, then lets a new one in", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(0);
+    expect(firstReceipt("fr-run", 0, () => ({ value: "a", lock: true }))).toEqual({ value: "a", replay: false });
+    expect(firstReceipt("fr-run", 0, () => ({ value: "b", lock: true }))).toEqual({ value: "a", replay: true });
+    expect(firstReceipt("fr-run", 1, () => ({ value: "c", lock: true })).value).toBe("c");
+    vi.setSystemTime(2 * 3600_000 + 1);
+    expect(firstReceipt("fr-run", 0, () => ({ value: "d", lock: true }))).toEqual({ value: "d", replay: false });
+  });
+
+  it("does not remember unlocked results", () => {
+    expect(firstReceipt("fr-run2", 0, () => ({ value: "x", lock: false })).replay).toBe(false);
+    expect(firstReceipt("fr-run2", 0, () => ({ value: "y", lock: true }))).toEqual({ value: "y", replay: false });
   });
 });

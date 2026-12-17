@@ -6,7 +6,7 @@ export type DayStats = { n: number; buckets: number[] };
 
 const BUCKETS = 20;
 const BUCKET_SIZE = 35;
-const MIN_RUNS = 50;
+export const MIN_RUNS = 50;
 const TTL_MS = 30_000;
 
 type Entry = { promise: Promise<DayStats>; at: number };

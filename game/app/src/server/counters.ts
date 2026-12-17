@@ -103,6 +103,36 @@ export function firstDeadline(runId: string, q: number, proposed: number): numbe
   return proposed;
 }
 
+// ---- first receipt ---------------------------------------------------------
+
+const RECEIPT_TTL_MS = 2 * 3600_000;
+const receipts = new Map<string, { value: unknown; at: number }>();
+
+/**
+ * The first result issued for (runId, q) is remembered for 2 h and returned for every later call, so a
+ * question cannot be re-answered with a better guess. `make` runs synchronously (no await between the
+ * lookup and the store, so concurrent guesses cannot both win) and says whether its result locks:
+ * "suggest" and "rejected" results do not.
+ */
+export function firstReceipt<T>(
+  runId: string,
+  q: number,
+  make: () => { value: T; lock: boolean },
+): { value: T; replay: boolean } {
+  const key = `${runId}:${q}`;
+  const now = Date.now();
+  const hit = receipts.get(key);
+  if (hit && now - hit.at < RECEIPT_TTL_MS) return { value: hit.value as T, replay: true };
+  receipts.delete(key);
+  for (const [k, v] of receipts) {
+    if (now - v.at < RECEIPT_TTL_MS) break;
+    receipts.delete(k);
+  }
+  const made = make();
+  if (made.lock) receipts.set(key, { value: made.value, at: now });
+  return { value: made.value, replay: false };
+}
+
 // ---- ip hashing ------------------------------------------------------------
 
 export function ipKey(ip: string): string {
