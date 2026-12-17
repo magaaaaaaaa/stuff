@@ -40,6 +40,7 @@ const { importDrafts } = await import("./import");
 const { approveQuestion } = await import("./approve");
 const { getQuestion, saveQuestion, testGuess } = await import("./questions");
 const { makeSession } = await import("./auth");
+const { resetLoginLimit } = await import("./loginLimit");
 const loginPOST = (await import("@/app/api/editor/login/route")).POST;
 const listGET = (await import("@/app/api/editor/questions/route")).GET;
 const oneGET = (await import("@/app/api/editor/questions/[id]/route")).GET;
@@ -59,6 +60,7 @@ beforeAll(async () => {
 });
 afterAll(() => close());
 beforeEach(() => {
+  resetLoginLimit();
   hits = { corrections: [], exacts: [] };
   sidecarDown = false;
 });
@@ -286,6 +288,43 @@ describe("saveQuestion", () => {
   });
 });
 
+describe("question content is versioned", () => {
+  it("an unapproved text edit stays off live days; approval moves future days and practice only", async () => {
+    const id = await makeQuestion();
+    await approveQuestion(id, { now: TODAY2 });
+    const v1 = await versionOf(id);
+    await db.insert(daySlots).values([
+      { day: 2, slot: 1, versionId: v1 }, // today
+      { day: 3, slot: 1, versionId: v1 },
+      { day: 0, slot: 1, versionId: v1 },
+    ]);
+    const original = (await getQuestion(id))!.text;
+    for (const d of [0, 2, 3]) invalidateDay(d);
+
+    const q = (await getQuestion(id))!;
+    await saveQuestion(id, { text: "Новая формулировка", type: "wordplay", limitText: "лимит", answers: q.answers });
+    for (const d of [0, 2, 3]) invalidateDay(d); // even after a cache reload (restart) nothing leaks
+    for (const d of [0, 2, 3]) expect((await getDay(d))!.find((x) => x.slot === 1)).toMatchObject({ text: original, type: "category" });
+    expect(await getQuestion(id)).toMatchObject({ text: "Новая формулировка", type: "wordplay", limitText: "лимит" });
+    expect((await db.select().from(questions).where(eq(questions.id, id)))[0].text).toBe("Новая формулировка");
+
+    expect((await approveQuestion(id, { now: TODAY2 })).ok).toBe(true);
+    for (const d of [0, 2, 3]) invalidateDay(d);
+    expect((await getDay(3))!.find((x) => x.slot === 1)).toMatchObject({ text: "Новая формулировка", type: "wordplay" });
+    expect((await getDay(0))!.find((x) => x.slot === 1)!.text).toBe("Новая формулировка");
+    expect((await getDay(2))!.find((x) => x.slot === 1)!.text).toBe(original);
+  });
+
+  it("saving an unapproved version edits it in place", async () => {
+    const id = await makeQuestion();
+    const q = (await getQuestion(id))!;
+    await saveQuestion(id, { text: "Правка", type: q.type, answers: q.answers });
+    const after = (await getQuestion(id))!;
+    expect(after.version!.id).toBe(q.version!.id);
+    expect(after.text).toBe("Правка");
+  });
+});
+
 describe("testGuess", () => {
   it("a typo is a correction to the answer, an exact form is exact, junk is rejected", async () => {
     const id = await makeQuestion();
@@ -372,6 +411,17 @@ describe("editor API", () => {
     for (let i = 0; i < 12; i++) codes.push((await loginPOST(post("/api/editor/login", { password: "x" }, h))).status);
     expect(codes.slice(0, 10).every((c) => c === 401)).toBe(true);
     expect(codes.slice(10)).toEqual([429, 429]);
+  });
+
+  it("a global failed-login limit holds against rotating X-Forwarded-For", async () => {
+    const codes: number[] = [];
+    for (let i = 0; i < 32; i++) {
+      codes.push((await loginPOST(post("/api/editor/login", { password: "x" }, { "x-forwarded-for": `198.51.100.${i}` }))).status);
+    }
+    expect(codes.slice(0, 30).every((c) => c === 401)).toBe(true);
+    expect(codes.slice(30)).toEqual([429, 429]);
+    // Even the right password is refused for the rest of the window.
+    expect((await loginPOST(post("/api/editor/login", { password: "correct horse" }, { "x-forwarded-for": "192.0.2.1" }))).status).toBe(429);
   });
 
   it("rejects cross-site state-changing requests, even with a valid session", async () => {

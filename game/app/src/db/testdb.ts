@@ -50,7 +50,7 @@ export async function seedDay(db: Db, day: number, qs: SeedQuestion[]): Promise<
         .returning({ id: schema.questions.id });
       const [version] = await tx
         .insert(schema.questionVersions)
-        .values({ questionId: question.id, version: 1, approvedAt: new Date() })
+        .values({ questionId: question.id, version: 1, text: q.text, type: q.type, approvedAt: new Date() })
         .returning({ id: schema.questionVersions.id });
       await tx.update(schema.questions).set({ currentVersionId: version.id }).where(eq(schema.questions.id, question.id));
       if (q.answers.length) {

@@ -1,6 +1,6 @@
 import { asc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { answers, daySlots, questions, questionVersions } from "@/db/schema";
+import { answers, daySlots, questionVersions } from "@/db/schema";
 import { buildIndex, type AnswerInfo, type QuestionIndex } from "@/lib/match/matcher";
 import type { QuestionType } from "@/lib/scoring";
 
@@ -24,12 +24,11 @@ async function loadDay(day: number): Promise<DayQuestion[] | null> {
     .select({
       slot: daySlots.slot,
       versionId: daySlots.versionId,
-      text: questions.text,
-      type: questions.type,
+      text: questionVersions.text,
+      type: questionVersions.type,
     })
     .from(daySlots)
     .innerJoin(questionVersions, eq(questionVersions.id, daySlots.versionId))
-    .innerJoin(questions, eq(questions.id, questionVersions.questionId))
     .where(eq(daySlots.day, day))
     .orderBy(asc(daySlots.slot));
   if (slots.length === 0) return null;

@@ -17,11 +17,15 @@ export const badRequest = () => json(400, { error: "bad_request" });
 export const rateLimited = () => json(429, { error: "rate_limited" });
 
 /** Parses and validates a JSON body. Returns a 400 Response instead of throwing on any bad input. */
-export async function parseBody<S extends z.ZodType>(req: Request, schema: S): Promise<z.infer<S> | Response> {
+export async function parseBody<S extends z.ZodType>(
+  req: Request,
+  schema: S,
+  maxChars = MAX_BODY_CHARS,
+): Promise<z.infer<S> | Response> {
   let raw: unknown;
   try {
     const text = await req.text();
-    if (text.length > MAX_BODY_CHARS) return badRequest();
+    if (text.length > maxChars) return badRequest();
     raw = JSON.parse(text);
   } catch {
     return badRequest();

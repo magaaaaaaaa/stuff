@@ -26,7 +26,14 @@ export async function workingVersion(
   const next = Math.max(...all.map((v) => v.version)) + 1;
   const [copy] = await tx
     .insert(questionVersions)
-    .values({ questionId, version: next })
+    .values({
+      questionId,
+      version: next,
+      text: cur.text,
+      type: cur.type,
+      limitText: cur.limitText,
+      sourceNotes: cur.sourceNotes,
+    })
     .returning({ id: questionVersions.id });
 
   const idMap = new Map<number, number>();

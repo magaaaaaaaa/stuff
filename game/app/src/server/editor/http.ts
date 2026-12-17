@@ -1,22 +1,11 @@
 import { z } from "zod";
-import { badRequest, json } from "@/server/api";
+import { json, parseBody } from "@/server/api";
 import { SidecarError } from "@/server/sidecar";
 
 const MAX_BODY_CHARS = 5_000_000; // draft files can be large
 
-/** Parses a JSON body. Returns a 400 Response instead of throwing on any bad input. */
-export async function readBody<S extends z.ZodType>(req: Request, schema: S): Promise<z.infer<S> | Response> {
-  let raw: unknown;
-  try {
-    const text = await req.text();
-    if (text.length > MAX_BODY_CHARS) return badRequest();
-    raw = JSON.parse(text);
-  } catch {
-    return badRequest();
-  }
-  const r = schema.safeParse(raw);
-  return r.success ? r.data : badRequest();
-}
+/** Parses a JSON body with the larger editor limit; a bad body is a 400 Response. */
+export const readBody = <S extends z.ZodType>(req: Request, schema: S) => parseBody(req, schema, MAX_BODY_CHARS);
 
 /** The `[id]` path segment as a positive integer, or null. */
 export async function questionId(ctx: { params: Promise<{ id: string }> }): Promise<number | null> {

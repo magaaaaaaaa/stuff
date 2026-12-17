@@ -42,6 +42,11 @@ export const questionVersions = pgTable(
       .notNull()
       .references(() => questions.id),
     version: integer("version").notNull(),
+    // Question content is versioned like the answers; `questions.text/type` only mirror the working version.
+    text: text("text").notNull(),
+    type: questionType("type").notNull(),
+    limitText: text("limit_text"),
+    sourceNotes: text("source_notes"),
     approvedAt: timestamp("approved_at", { withTimezone: true }),
   },
   (t) => [unique("question_versions_question_version").on(t.questionId, t.version)],

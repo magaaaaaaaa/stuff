@@ -61,7 +61,7 @@ export async function importDrafts(json: unknown): Promise<{ created: number; er
         .returning({ id: questions.id });
       const [version] = await tx
         .insert(questionVersions)
-        .values({ questionId: question.id, version: 1 })
+        .values({ questionId: question.id, version: 1, text: q.text, type: q.type, limitText: q.limit ?? null, sourceNotes: q.sourceNotes ?? null })
         .returning({ id: questionVersions.id });
       await tx.update(questions).set({ currentVersionId: version.id }).where(eq(questions.id, question.id));
       await tx.insert(answers).values(

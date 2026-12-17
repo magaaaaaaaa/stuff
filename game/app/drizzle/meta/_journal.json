@@ -8,6 +8,13 @@
       "when": 1797544249505,
       "tag": "0000_sloppy_namor",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797550171358,
+      "tag": "0001_oval_northstar",
+      "breakpoints": true
     }
   ]
 }

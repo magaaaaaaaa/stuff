@@ -62,10 +62,10 @@ export async function getQuestion(id: number) {
   const rows = version ? await db.select().from(answers).where(eq(answers.versionId, version.id)).orderBy(asc(answers.id)) : [];
   return {
     id: q.id,
-    text: q.text,
-    type: q.type,
-    limitText: q.limitText,
-    sourceNotes: q.sourceNotes,
+    text: version?.text ?? q.text,
+    type: version?.type ?? q.type,
+    limitText: version ? version.limitText : q.limitText,
+    sourceNotes: version ? version.sourceNotes : q.sourceNotes,
     status: q.status,
     version: version ? { id: version.id, version: version.version, approved: version.approvedAt !== null } : null,
     answers: rows.map((a) => ({
@@ -88,10 +88,10 @@ export async function saveQuestion(id: number, input: QuestionInput): Promise<bo
   return getDb().transaction(async (tx) => {
     const work = await workingVersion(tx, id);
     if (!work) return false;
-    await tx
-      .update(questions)
-      .set({ text: input.text, type: input.type, limitText: input.limitText || null, sourceNotes: input.sourceNotes || null })
-      .where(eq(questions.id, id));
+    const content = { text: input.text, type: input.type, limitText: input.limitText || null, sourceNotes: input.sourceNotes || null };
+    // Content belongs to the working version; `questions` mirrors it for the editor list.
+    await tx.update(questionVersions).set(content).where(eq(questionVersions.id, work.versionId));
+    await tx.update(questions).set(content).where(eq(questions.id, id));
 
     const stored = await tx.select({ id: answers.id }).from(answers).where(eq(answers.versionId, work.versionId));
     const storedIds = new Set(stored.map((a) => a.id));
