@@ -35,3 +35,27 @@ def test_latin_and_digits_kept():
 def test_includes_original_and_empty():
     assert "москва" in expand("Москва")
     assert expand("   ") == []
+
+
+def test_name_agreement():
+    ks = set(expand("Анна Каренина"))
+    assert {"анны карениной", "анну каренину", "анной карениной"} <= ks
+    assert "анну каренина" not in ks and "анны каренина" not in ks
+
+
+def test_fixed_prepositional_tail():
+    ks = expand("Ёжик в тумане")
+    assert {"ежика в тумане", "ежику в тумане"} <= set(ks)
+    assert not any("в туман " in k or k.endswith("в туман") or "туманам" in k for k in ks)
+
+
+def test_coordinated_nouns_keep_number():
+    ks = set(expand("Война и мир"))
+    assert {"войну и мир", "войны и мира", "войной и миром"} <= ks
+    assert "войнам и мирам" not in ks
+
+
+def test_person_name_no_plural():
+    ks = set(expand("Алла Пугачёва"))
+    assert "аллы пугачевой" in ks
+    assert "алл пугачевых" not in ks

@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest==9.2.0
+# httpx2 (not httpx): FastAPI's TestClient warns that httpx is deprecated in its favour
+httpx2==2.18.1
