@@ -1,0 +1,105 @@
+import { afterEach, beforeAll, afterAll, describe, expect, it, vi } from "vitest";
+import { and, eq } from "drizzle-orm";
+import { setDb, type Db } from "@/db/client";
+import { pickCounts } from "@/db/schema";
+import { makeTestDb } from "@/db/testdb";
+import { firstDeadline, flushCounters, incPick, ipKey, rateLimit, startFlusher } from "./counters";
+
+process.env.IP_SALT = "salt";
+let db: Db;
+let close: () => Promise<void>;
+beforeAll(async () => {
+  ({ db, close } = await makeTestDb());
+  setDb(db);
+});
+afterAll(async () => close());
+afterEach(() => vi.useRealTimers());
+
+async function count(day: number, id: number) {
+  const r = await db.select().from(pickCounts).where(and(eq(pickCounts.day, day), eq(pickCounts.answerId, id)));
+  return r[0]?.count;
+}
+
+describe("pick counters", () => {
+  it("flushes and accumulates", async () => {
+    incPick(1, 5); incPick(1, 5); incPick(1, 5);
+    await flushCounters();
+    expect(await count(1, 5)).toBe(3);
+    incPick(1, 5);
+    await flushCounters();
+    expect(await count(1, 5)).toBe(4);
+  });
+  it("an empty flush is a no-op", async () => {
+    await expect(flushCounters()).resolves.toBeUndefined();
+  });
+  it("merges picks back when the write fails, with no loss or double count", async () => {
+    incPick(2, 7); incPick(2, 7);
+    const spy = vi.spyOn(db, "insert").mockImplementationOnce(() => { throw new Error("db down"); });
+    await expect(flushCounters()).rejects.toThrow("db down");
+    spy.mockRestore();
+    incPick(2, 7);
+    await flushCounters();
+    expect(await count(2, 7)).toBe(3);
+    await flushCounters();
+    expect(await count(2, 7)).toBe(3);
+  });
+  it("concurrent flushes do not double-write", async () => {
+    for (let i = 0; i < 4; i++) incPick(3, 9);
+    await Promise.all([flushCounters(), flushCounters(), flushCounters()]);
+    expect(await count(3, 9)).toBe(4);
+  });
+  it("picks arriving during a flush are kept for the next one", async () => {
+    incPick(4, 1);
+    const p = flushCounters();
+    incPick(4, 1);
+    await p;
+    await flushCounters();
+    expect(await count(4, 1)).toBe(2);
+  });
+  it("startFlusher is idempotent and unref'd", () => {
+    const spy = vi.spyOn(globalThis, "setInterval");
+    startFlusher(50_000);
+    startFlusher(50_000);
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(1);
+    const t = spy.mock.results[0]?.value as { hasRef?: () => boolean } | undefined;
+    if (t) expect(t.hasRef?.()).toBe(false);
+    spy.mockRestore();
+  });
+});
+
+describe("rateLimit", () => {
+  it("allows max per window then blocks", () => {
+    expect([...Array(5)].map(() => rateLimit("k", 3, 1000))).toEqual([true, true, true, false, false]);
+  });
+  it("resets after the window", () => {
+    vi.useFakeTimers();
+    expect(rateLimit("w", 1, 1000)).toBe(true);
+    expect(rateLimit("w", 1, 1000)).toBe(false);
+    vi.advanceTimersByTime(1001);
+    expect(rateLimit("w", 1, 1000)).toBe(true);
+  });
+});
+
+describe("firstDeadline", () => {
+  it("keeps the first value", () => {
+    expect(firstDeadline("run", 2, 1000)).toBe(1000);
+    expect(firstDeadline("run", 2, 9999)).toBe(1000);
+    expect(firstDeadline("run", 3, 5)).toBe(5);
+  });
+  it("expires after 2 h", () => {
+    vi.useFakeTimers();
+    expect(firstDeadline("r2", 0, 1)).toBe(1);
+    vi.advanceTimersByTime(2 * 3600_000 + 1);
+    expect(firstDeadline("r2", 0, 2)).toBe(2);
+  });
+});
+
+describe("ipKey", () => {
+  it("is a stable salted hash that does not contain the ip", () => {
+    const k = ipKey("1.2.3.4");
+    expect(k).toBe(ipKey("1.2.3.4"));
+    expect(k).not.toContain("1.2.3.4");
+    expect(k).toMatch(/^[0-9a-f]{64}$/);
+    expect(ipKey("1.2.3.5")).not.toBe(k);
+  });
+});
