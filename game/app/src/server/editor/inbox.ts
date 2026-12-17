@@ -3,7 +3,8 @@ import { z } from "zod";
 import { getDb } from "@/db/client";
 import { answers, questions, questionVersions, reports, suggestions } from "@/db/schema";
 import { LEVELS } from "@/lib/scoring";
-import { getQuestion, saveQuestion, type AnswerInput } from "./questions";
+import { normalize } from "@/lib/match/normalize";
+import { getQuestion, questionInput, saveQuestion, type AnswerInput } from "./questions";
 
 const LIMIT = 200;
 
@@ -77,20 +78,19 @@ export async function listInbox() {
 
 export type InboxResult = { ok: true } | { ok: false; status: 400 | 404 | 409 };
 
-/** Marks every unhandled report with this question and typed text. */
-async function markSameReports(questionId: number, typed: string, status: "handled" | "dismissed") {
-  const db = getDb();
-  const versionIds = (await db.select({ id: questionVersions.id }).from(questionVersions).where(eq(questionVersions.questionId, questionId))).map((v) => v.id);
-  await db
-    .update(reports)
-    .set({ status })
-    .where(and(inArray(reports.versionId, versionIds), eq(reports.typed, typed), eq(reports.status, "new")));
+class Abort extends Error {
+  constructor(readonly status: 400 | 404 | 409) {
+    super("inbox abort");
+  }
 }
+
+const typedText = z.string().trim().min(1).max(200);
 
 /**
  * Handles one inbox item. add_answer / add_alias edit the question through the editor's save path
  * (copy-on-write: an approved version is never touched), then the question goes back to `review`.
- * A report's action covers all identical reports of the same question.
+ * A report's action covers all identical reports of the same question. Everything happens in one
+ * transaction that first claims the reports (a concurrent second request gets 409) and rolls back on any failure.
  */
 export async function handleInbox(id: number, a: InboxAction): Promise<InboxResult> {
   const db = getDb();
@@ -101,40 +101,49 @@ export async function handleInbox(id: number, a: InboxAction): Promise<InboxResu
     const [exists] = await db.select({ id: suggestions.id }).from(suggestions).where(eq(suggestions.id, id));
     return { ok: false, status: exists ? 409 : 404 };
   }
+  if (a.action === "add_answer" && a.level === "gem") return { ok: false, status: 400 }; // a gem needs a note and is unique
 
-  const [report] = await db
-    .select({ typed: reports.typed, status: reports.status, questionId: questionVersions.questionId })
-    .from(reports)
-    .innerJoin(questionVersions, eq(questionVersions.id, reports.versionId))
-    .where(eq(reports.id, id));
-  if (!report) return { ok: false, status: 404 };
-  if (report.status !== "new") return { ok: false, status: 409 };
+  try {
+    await db.transaction(async (tx) => {
+      const [report] = await tx
+        .select({ typed: reports.typed, status: reports.status, questionId: questionVersions.questionId })
+        .from(reports)
+        .innerJoin(questionVersions, eq(questionVersions.id, reports.versionId))
+        .where(eq(reports.id, id))
+        .for("update", { of: reports });
+      if (!report) throw new Abort(404);
+      if (report.status !== "new") throw new Abort(409);
+      const typed = typedText.safeParse(report.typed);
+      const versionIds = (await tx.select({ id: questionVersions.id }).from(questionVersions).where(eq(questionVersions.questionId, report.questionId))).map((v) => v.id);
+      const mark = (status: "handled" | "dismissed") =>
+        tx.update(reports).set({ status }).where(and(inArray(reports.versionId, versionIds), eq(reports.typed, report.typed), eq(reports.status, "new")));
 
-  if (a.action === "dismiss") {
-    await markSameReports(report.questionId, report.typed, "dismissed");
+      if (a.action === "dismiss") {
+        await mark("dismissed");
+        return;
+      }
+      if (!typed.success) throw new Abort(400);
+      const q = await getQuestion(report.questionId, tx);
+      if (!q) throw new Abort(404);
+      const list: AnswerInput[] = q.answers.map((x) => ({ id: x.id, canonical: x.canonical, aliases: x.aliases, level: x.level, gemNote: x.gemNote, surnameAlone: x.surnameAlone }));
+      const norm = normalize(typed.data);
+      if (a.action === "add_answer") {
+        const known = list.some((x) => [x.canonical, ...x.aliases].some((t) => normalize(t) === norm));
+        if (!known) list.push({ canonical: typed.data, aliases: [], level: a.level ?? "deep", gemNote: null, surnameAlone: false });
+      } else {
+        const target = list.find((x) => x.id === a.answerId);
+        if (!target) throw new Abort(400);
+        if (![target.canonical, ...target.aliases].some((t) => normalize(t) === norm)) target.aliases = [...target.aliases, typed.data];
+      }
+      const input = questionInput.safeParse({ text: q.text, type: q.type, limitText: q.limitText, sourceNotes: q.sourceNotes, answers: list });
+      if (!input.success) throw new Abort(400);
+      if (!(await saveQuestion(report.questionId, input.data, tx))) throw new Abort(404);
+      await tx.update(questions).set({ status: "review" }).where(eq(questions.id, report.questionId));
+      await mark("handled");
+    });
     return { ok: true };
+  } catch (e) {
+    if (e instanceof Abort) return { ok: false, status: e.status };
+    throw e;
   }
-
-  const q = await getQuestion(report.questionId);
-  if (!q) return { ok: false, status: 404 };
-  const list: AnswerInput[] = q.answers.map((x) => ({ id: x.id, canonical: x.canonical, aliases: x.aliases, level: x.level, gemNote: x.gemNote, surnameAlone: x.surnameAlone }));
-  if (a.action === "add_answer") {
-    if (a.level === "gem") return { ok: false, status: 400 }; // a gem needs a note and is unique: set it in the editor
-    list.push({ canonical: report.typed, aliases: [], level: a.level ?? "deep", gemNote: null, surnameAlone: false });
-  } else {
-    const target = list.find((x) => x.id === a.answerId);
-    if (!target) return { ok: false, status: 400 };
-    if (!target.aliases.includes(report.typed)) target.aliases = [...target.aliases, report.typed];
-  }
-  const saved = await saveQuestion(report.questionId, {
-    text: q.text,
-    type: q.type,
-    limitText: q.limitText,
-    sourceNotes: q.sourceNotes,
-    answers: list,
-  });
-  if (!saved) return { ok: false, status: 404 };
-  await db.update(questions).set({ status: "review" }).where(eq(questions.id, report.questionId));
-  await markSameReports(report.questionId, report.typed, "handled");
-  return { ok: true };
 }

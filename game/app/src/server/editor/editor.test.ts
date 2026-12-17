@@ -673,6 +673,40 @@ describe("editor calendar and inbox", () => {
     expect((await act(r3, { action: "add_answer", level: "clever" })).status).toBe(400);
   });
 
+  it("repeating add_answer yields one answer; a same-text alias or canonical is not added twice", async () => {
+    await db.delete(reports);
+    const id = await makeQuestion();
+    const r1 = await reportOn(id, "Невада");
+    const r2 = await reportOn(id, "невада ");
+    expect((await act(r1, { action: "add_answer" })).status).toBe(200);
+    expect((await act(r1, { action: "add_answer" })).status).toBe(409);
+    expect((await act(r2, { action: "add_answer" })).status).toBe(200);
+    expect((await getQuestion(id))!.answers.filter((a) => a.canonical.toLowerCase().startsWith("невада"))).toHaveLength(1);
+  });
+
+  it("two concurrent add_answer calls on one report: one 200, one 409, one answer", async () => {
+    await db.delete(reports);
+    const id = await makeQuestion();
+    const r = await reportOn(id, "Колорадо");
+    const res = await Promise.all([act(r, { action: "add_answer" }), act(r, { action: "add_answer" })]);
+    expect(res.map((x) => x.status).sort()).toEqual([200, 409]);
+    expect((await getQuestion(id))!.answers.filter((a) => a.canonical === "Колорадо")).toHaveLength(1);
+  });
+
+  it("a failed action leaves report and question untouched; bad typed text is a 400", async () => {
+    await db.delete(reports);
+    const id = await makeQuestion();
+    expect((await approveQuestion(id)).ok).toBe(true);
+    const long = await reportOn(id, "а".repeat(201));
+    const blank = await reportOn(id, "   ");
+    for (const r of [long, blank]) expect((await act(r, { action: "add_answer" })).status).toBe(400);
+    expect((await act(long, { action: "add_alias", answerId: (await getQuestion(id))!.answers[0].id })).status).toBe(400);
+    expect((await db.select().from(reports).where(eq(reports.id, long)))[0].status).toBe("new");
+    expect((await getQuestion(id))!).toMatchObject({ status: "approved", answers: expect.any(Array) });
+    expect((await getQuestion(id))!.version!.approved).toBe(true);
+    expect((await act(long, { action: "dismiss" })).status).toBe(200);
+  });
+
   it("dismiss only marks the report", async () => {
     await db.delete(reports);
     const id = await makeQuestion();

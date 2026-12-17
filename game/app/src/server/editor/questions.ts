@@ -1,11 +1,11 @@
 import { asc, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { getDb } from "@/db/client";
+import { getDb, type Db } from "@/db/client";
 import { answers, questions, questionVersions } from "@/db/schema";
 import { buildIndex, match, type MatchResult } from "@/lib/match/matcher";
 import { LEVEL_POINTS, LEVELS, QUESTION_TYPES } from "@/lib/scoring";
 import { buildKeys } from "@/server/sidecar";
-import { workingVersion } from "./versions";
+import { workingVersion, type Tx } from "./versions";
 
 export const answerInput = z.object({
   id: z.number().int().optional(),
@@ -54,8 +54,7 @@ export async function listQuestions(status?: QuestionStatus) {
   return rows.map((r) => ({ ...r, answerCount: counts.get(r.id) ?? 0 }));
 }
 
-export async function getQuestion(id: number) {
-  const db = getDb();
+export async function getQuestion(id: number, db: Db | Tx = getDb()) {
   const [q] = await db.select().from(questions).where(eq(questions.id, id));
   if (!q) return null;
   const [version] = q.currentVersionId === null ? [] : await db.select().from(questionVersions).where(eq(questionVersions.id, q.currentVersionId));
@@ -84,8 +83,8 @@ export async function getQuestion(id: number) {
  * first (R14); answer ids the client holds from before the copy are mapped onto the copy's ids.
  * Answers without a known id are inserted, stored answers missing from the input are deleted.
  */
-export async function saveQuestion(id: number, input: QuestionInput): Promise<boolean> {
-  return getDb().transaction(async (tx) => {
+export async function saveQuestion(id: number, input: QuestionInput, outer?: Tx): Promise<boolean> {
+  const run = async (tx: Tx): Promise<boolean> => {
     const work = await workingVersion(tx, id);
     if (!work) return false;
     const content = { text: input.text, type: input.type, limitText: input.limitText || null, sourceNotes: input.sourceNotes || null };
@@ -117,7 +116,8 @@ export async function saveQuestion(id: number, input: QuestionInput): Promise<bo
     const drop = [...storedIds].filter((x) => !keep.has(x));
     if (drop.length) await tx.delete(answers).where(inArray(answers.id, drop));
     return true;
-  });
+  };
+  return outer ? run(outer) : getDb().transaction(run);
 }
 
 /**
