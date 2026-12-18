@@ -1,6 +1,6 @@
-export type Settings = { corrections: boolean; reduceMotion: boolean; colorblind: boolean; clearOnReject: boolean };
+export type Settings = { corrections: boolean; reduceMotion: boolean; colorblind: boolean; clearOnReject: boolean; sound: boolean };
 
-export const DEFAULT_SETTINGS: Settings = { corrections: true, reduceMotion: false, colorblind: false, clearOnReject: false };
+export const DEFAULT_SETTINGS: Settings = { corrections: true, reduceMotion: false, colorblind: false, clearOnReject: false, sound: true };
 
 const KEY = "settings";
 

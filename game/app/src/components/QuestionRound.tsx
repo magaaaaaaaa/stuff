@@ -6,12 +6,13 @@ import { brand } from "@/brand/brand";
 import { fetchDay, isPermanentError, postJson } from "@/client/api";
 import { getDeviceId } from "@/client/device";
 import { chooseRun, clearRun, freshRun, saveRun, type FinishResponse, type RunState } from "@/client/runState";
+import { createSound, type Cue } from "@/client/sound";
 import { useSettings } from "@/client/useSettings";
 import { Countdown } from "@/components/Countdown";
 import { Results } from "@/components/Results";
 import { ScoredReveal } from "@/components/ScoredReveal";
 import { ANSWER_MS, PREVIEW_MS } from "@/lib/timing";
-import type { Level } from "@/lib/scoring";
+import { LEVELS, type Level } from "@/lib/scoring";
 
 const QUESTIONS_PER_DAY = 7;
 
@@ -31,7 +32,7 @@ type GuessResponse =
 type Notice = { kind: "rejected" | "error" | "dayOver"; text: string };
 
 export function QuestionRound({ practice = false }: { practice?: boolean }) {
-  const [settings] = useSettings();
+  const [settings, updateSettings] = useSettings();
   const [boot, setBoot] = useState<Boot>({ kind: "loading" });
   const [run, setRunState] = useState<RunState | null>(null);
   const [text, setText] = useState<string | null>(null);
@@ -56,10 +57,36 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
   const finalTries = useRef(0);
   const submitRef = useRef<(o: { confirm?: boolean; final?: boolean }) => void>(() => {});
   const deviceId = useRef<string>("");
+  const sound = useRef<ReturnType<typeof createSound> | null>(null);
+  const lastTick = useRef<string | null>(null);
 
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
+
+  const play = useCallback((cue: Cue, i?: number) => {
+    if (!settingsRef.current.sound) return;
+    sound.current?.play(cue, i);
+  }, []);
+  const unlockSound = useCallback(() => {
+    sound.current ??= createSound();
+    sound.current.unlock();
+  }, []);
+
+  // Audio unlocks on the first gesture in the round (Play, typing, submit).
+  useEffect(() => {
+    const go = () => {
+      unlockSound();
+      window.removeEventListener("pointerdown", go);
+      window.removeEventListener("keydown", go);
+    };
+    window.addEventListener("pointerdown", go);
+    window.addEventListener("keydown", go);
+    return () => {
+      window.removeEventListener("pointerdown", go);
+      window.removeEventListener("keydown", go);
+    };
+  }, [unlockSound]);
 
   const setRun = useCallback((next: RunState | null) => {
     runRef.current = next;
@@ -246,6 +273,19 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
     run && run.deadline !== undefined && active ? (now >= run.deadline - ANSWER_MS ? "answer" : "preview") : null;
   const editable = phaseNow === "answer" && now < (run?.deadline ?? 0);
 
+  // One tick per whole second for the last five seconds of the answer phase.
+  const tickSec =
+    phaseNow === "answer" && run?.deadline !== undefined && now < run.deadline
+      ? Math.ceil((run.deadline - now) / 1000)
+      : null;
+  useEffect(() => {
+    if (tickSec === null || tickSec > 5 || tickSec < 1 || !slotKey) return;
+    const id = `${slotKey}:${tickSec}`;
+    if (lastTick.current === id) return;
+    lastTick.current = id;
+    play("tick");
+  }, [tickSec, slotKey, play]);
+
   useEffect(() => {
     if (editable) inputRef.current?.focus();
   }, [editable, slotKey]);
@@ -253,6 +293,8 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
   function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!editable) return;
+    unlockSound();
+    play("submit");
     submit({ confirm: suggest !== null && suggest.typed === input ? true : undefined });
   }
 
@@ -355,15 +397,45 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
   const result = run.results.find((r) => r.slot === slot);
   const last = slot === QUESTIONS_PER_DAY - 1;
   const reduceMotion =
-    settings.reduceMotion || (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    settings.reduceMotion ||
+    (typeof window !== "undefined" && (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false));
   const animateReveal = !reduceMotion && scoredHere === slotKey;
   const remaining = run.deadline === undefined ? 0 : run.deadline - now;
 
   return (
     <main className="page" data-testid="round" data-slot={slot} data-deadline={run.deadline ?? ""}>
-      <h1 className="q-count">{brand.t.questionOf(slot + 1, QUESTIONS_PER_DAY)}</h1>
+      <div className="round-head">
+        <h1 className="q-count">{brand.t.questionOf(slot + 1, QUESTIONS_PER_DAY)}</h1>
+        <button
+          type="button"
+          className="mute-btn"
+          aria-pressed={settings.sound}
+          aria-label={settings.sound ? brand.t.soundOn : brand.t.soundOff}
+          title={settings.sound ? brand.t.soundOn : brand.t.soundOff}
+          onClick={() => {
+            unlockSound();
+            updateSettings({ sound: !settings.sound });
+          }}
+        >
+          {settings.sound ? "🔊" : "🔇"}
+        </button>
+      </div>
       {run.phase === "scored" ? (
-        <ScoredReveal key={slotKey} result={result} animate={animateReveal}>
+        <ScoredReveal
+          key={slotKey}
+          result={result}
+          animate={animateReveal}
+          announce={scoredHere === slotKey}
+          onRung={(i) => play("rung", i)}
+          onDone={() => {
+            // Only a question scored in this mount gets a final cue, never a run restored after reload.
+            if (scoredHere !== slotKey) return;
+            const lv = result?.level ?? null;
+            if (lv === "gem") play("gem");
+            else if (!lv) play("miss");
+            else if (!animateReveal) play("rung", LEVELS.indexOf(lv)); // reduce motion: just the final cue
+          }}
+        >
           <button type="button" autoFocus disabled={finishing} onClick={last ? () => void finish() : next}>
             {last ? brand.t.finish : brand.t.next}
           </button>

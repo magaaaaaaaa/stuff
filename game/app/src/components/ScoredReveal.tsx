@@ -11,6 +11,8 @@ type Props = {
   result: QResult | undefined;
   /** False for reduce motion, or a run restored from storage: the final state shows at once. */
   animate: boolean;
+  /** True when this question was scored in this mount: the result is announced to screen readers once. */
+  announce?: boolean;
   onDone?: () => void;
   onRung?: (i: number) => void;
   /** The Next/Finish button; present from the first frame. */
@@ -18,7 +20,7 @@ type Props = {
 };
 
 /** The scored phase: the answer in its level colour at once, then a staged climb up the ladder. */
-export function ScoredReveal({ result, animate, onDone, onRung, children }: Props) {
+export function ScoredReveal({ result, animate, announce = false, onDone, onRung, children }: Props) {
   const level = result?.level ?? null;
   const points = result?.points ?? 0;
   const { steps, totalMs } = revealSchedule(level);
@@ -27,6 +29,7 @@ export function ScoredReveal({ result, animate, onDone, onRung, children }: Prop
   const [done, setDone] = useState(instant);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const doneRef = useRef(instant);
+  const [said, setSaid] = useState(false);
   const cb = useRef({ onDone, onRung });
   useEffect(() => {
     cb.current = { onDone, onRung };
@@ -39,14 +42,18 @@ export function ScoredReveal({ result, animate, onDone, onRung, children }: Prop
     doneRef.current = true;
     setLit(n);
     setDone(true);
+    setSaid(true);
     cb.current.onDone?.();
   }, []);
 
   // Schedule the climb once per mount; the parent remounts this per question.
   useEffect(() => {
     if (doneRef.current) {
+      // The live region starts empty and is filled here, so the instant result is announced once.
+      // Deferred a tick so the update is not synchronous in the effect body.
+      const t = announce ? setTimeout(() => setSaid(true), 0) : undefined;
       cb.current.onDone?.(); // an instant reveal still ends once, so the final cue can play
-      return;
+      return () => clearTimeout(t);
     }
     steps.forEach((at, k) => {
       timers.current.push(
@@ -69,6 +76,9 @@ export function ScoredReveal({ result, animate, onDone, onRung, children }: Prop
     if (done) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Enter" && e.key !== " ") return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest?.("a, input, textarea, select")) return;
       e.preventDefault();
       finish(steps.length);
     };
@@ -106,7 +116,7 @@ export function ScoredReveal({ result, animate, onDone, onRung, children }: Prop
       ) : null}
       <LevelLadder reached={level} litCount={lit} />
       <div className="sr-only" role="status" aria-live="polite">
-        {done ? `${answerText}. ${level ? brand.levelNames[level] + ". " : ""}${brand.t.points(points)}` : ""}
+        {said ? `${answerText}. ${level ? brand.levelNames[level] + ". " : ""}${brand.t.points(points)}` : ""}
       </div>
       {children}
     </section>

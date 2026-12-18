@@ -65,7 +65,7 @@ describe("device id", () => {
 
 describe("settings", () => {
   it("defaults, persists and tolerates garbage", () => {
-    expect(loadSettings()).toEqual({ corrections: true, reduceMotion: false, colorblind: false, clearOnReject: false });
+    expect(loadSettings()).toEqual({ corrections: true, reduceMotion: false, colorblind: false, clearOnReject: false, sound: true });
     saveSettings({ ...DEFAULT_SETTINGS, colorblind: true });
     expect(loadSettings().colorblind).toBe(true);
     localStorage.setItem("settings", "zzz");

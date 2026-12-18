@@ -74,6 +74,9 @@ html[data-colorblind="1"] {
 .page > * + * { margin-top: 1rem; }
 
 h1 { font-size: 1.5rem; }
+.round-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.mute-btn { min-width: 2.5rem; min-height: 2.5rem; }
+.mute-btn[aria-pressed="false"] { opacity: 0.6; }
 .q-count { font-size: 1rem; color: var(--muted); font-weight: 400; }
 .q-text { font-size: 1.4rem; font-weight: 600; }
 

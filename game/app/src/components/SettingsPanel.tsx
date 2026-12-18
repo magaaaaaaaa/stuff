@@ -9,6 +9,7 @@ const ROWS: { key: keyof Settings; label: string }[] = [
   { key: "reduceMotion", label: brand.t.settingReduceMotion },
   { key: "colorblind", label: brand.t.settingColorblind },
   { key: "clearOnReject", label: brand.t.settingClearOnReject },
+  { key: "sound", label: brand.t.settingSound },
 ];
 
 export function SettingsPanel() {
