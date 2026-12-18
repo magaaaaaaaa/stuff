@@ -59,3 +59,28 @@ def test_person_name_no_plural():
     ks = set(expand("Алла Пугачёва"))
     assert "аллы пугачевой" in ks
     assert "алл пугачевых" not in ks
+
+
+def test_noun_homonyms_do_not_pull_in_verb_forms():
+    # A key that is a common verb form would be an exact (85/100 point) key for a deep or gem answer.
+    pila = set(expand("Пила"))
+    assert "пила" in pila and "пилой" in pila
+    assert not pila & {"пью", "пить", "пей", "пьет", "пьют", "пила бы"}
+
+    pech = set(expand("Печь"))
+    assert {"печь", "печи", "печью"} <= pech
+    assert not pech & {"пеку", "пекла", "пекущий", "пек"}
+
+    steklo = set(expand("Стекло"))
+    assert {"стекло", "стекла", "стеклом"} <= steklo
+    assert not any(k.startswith("стеч") or k in ("стек", "стекший") for k in steklo)
+
+
+def test_surname_alone_expands_only_the_matching_parse():
+    ks = set(expand("Мария Пила", surname_alone=True))
+    assert "пилой" in ks and "пью" not in ks and "пить" not in ks
+
+
+def test_other_part_of_speech_parses_are_ignored_for_verbs_too():
+    # The top parse of an infinitive stays a verb: its own paradigm is still produced.
+    assert "мыл" in set(expand("Мыть"))

@@ -15,9 +15,18 @@ _LATIN_OR_DIGIT = re.compile(r"[A-Za-z0-9]")
 
 @lru_cache(maxsize=50_000)
 def _lexeme_forms(token: str) -> frozenset[str]:
-    """Normalised forms of every parse's lexeme (the token itself included)."""
+    """Normalised forms of the token's own lexeme (the token itself included).
+
+    Only parses of the same part of speech and the same normal form as the top parse count. Otherwise a
+    homonym of another word class would add its whole paradigm: «Пила» (saw) giving «пью/пить», «Печь» giving
+    «пеку», «Стекло» giving «стечь». A key that is a common verb form is an exact key for a deep or gem answer.
+    """
     forms = {token}
-    for parse in _MORPH.parse(token):
+    parses = _MORPH.parse(token)
+    top = parses[0]
+    for parse in parses:
+        if parse.tag.POS != top.tag.POS or parse.normal_form != top.normal_form:
+            continue
         for f in parse.lexeme:
             forms.add(normalize(f.word))
     return frozenset(forms)
