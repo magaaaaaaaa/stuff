@@ -18,6 +18,14 @@ export const brand = {
     deep: "🟧",
     gem: "🟨",
   } satisfies Record<Level, string>,
+  levelLines: {
+    obvious: "Это знают все",
+    solid: "Неплохо, не каждый вспомнит",
+    rare: "А вот это уже редкость",
+    deep: "Почти никто не дойдёт до такого",
+    gem: "Такое вспомнит один из многих",
+  } satisfies Record<Level, string>,
+  missLine: "Бывает. Следующий вопрос — ваш",
   missEmoji: "⬛",
   rankNames: ["Новичок", "Любитель", "Знаток", "Эрудит", "Коллекционер редкостей"],
   rankVerdicts: [

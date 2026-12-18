@@ -8,8 +8,8 @@ import { getDeviceId } from "@/client/device";
 import { chooseRun, clearRun, freshRun, saveRun, type FinishResponse, type RunState } from "@/client/runState";
 import { useSettings } from "@/client/useSettings";
 import { Countdown } from "@/components/Countdown";
-import { LevelLadder } from "@/components/LevelLadder";
 import { Results } from "@/components/Results";
+import { ScoredReveal } from "@/components/ScoredReveal";
 import { ANSWER_MS, PREVIEW_MS } from "@/lib/timing";
 import type { Level } from "@/lib/scoring";
 
@@ -42,6 +42,8 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
   const [finishing, setFinishing] = useState(false);
   const [openTry, setOpenTry] = useState(0);
   const [finalFailed, setFinalFailed] = useState(false);
+  // Slot scored during this mount: only it gets the animated reveal (a restored run shows the final state).
+  const [scoredHere, setScoredHere] = useState<string | null>(null);
 
   const runRef = useRef<RunState | null>(null);
   const offsetRef = useRef(0);
@@ -159,6 +161,7 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
         const b = res.body;
         if (res.status === 200 && b && (b.status === "accepted" || b.status === "closed")) {
           const accepted = b.status === "accepted";
+          setScoredHere(`${r.runId}:${slot}`);
           update((c): RunState => {
             const lastRejected = c.results.find((x) => x.slot === slot)?.lastRejected;
             const scored = {
@@ -351,22 +354,20 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
   const slot = run.slot;
   const result = run.results.find((r) => r.slot === slot);
   const last = slot === QUESTIONS_PER_DAY - 1;
+  const reduceMotion =
+    settings.reduceMotion || (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const animateReveal = !reduceMotion && scoredHere === slotKey;
   const remaining = run.deadline === undefined ? 0 : run.deadline - now;
 
   return (
     <main className="page" data-testid="round" data-slot={slot} data-deadline={run.deadline ?? ""}>
       <h1 className="q-count">{brand.t.questionOf(slot + 1, QUESTIONS_PER_DAY)}</h1>
       {run.phase === "scored" ? (
-        <section className="scored" aria-live="polite">
-          <p className="scored-answer" data-testid="scored-answer">
-            {result?.canonical ? brand.t.yourAnswerIs(result.canonical) : brand.t.timeUp}
-          </p>
-          <p className="scored-points" data-testid="scored-points">{brand.t.points(result?.points ?? 0)}</p>
-          <LevelLadder reached={result?.level ?? null} />
+        <ScoredReveal key={slotKey} result={result} animate={animateReveal}>
           <button type="button" autoFocus disabled={finishing} onClick={last ? () => void finish() : next}>
             {last ? brand.t.finish : brand.t.next}
           </button>
-        </section>
+        </ScoredReveal>
       ) : (
         <>
           <p className="q-text" data-testid="question-text">{text ?? brand.t.loading}</p>

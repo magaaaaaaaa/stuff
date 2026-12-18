@@ -6,6 +6,7 @@ describe("brand", () => {
   it("is complete for every level and rank", () => {
     for (const l of LEVELS) {
       expect(brand.levelNames[l]).toBeTruthy();
+      expect(brand.levelLines[l]).toBeTruthy();
       expect(brand.levelEmoji[l]).toBeTruthy();
       expect(brand.levelColors[l]).toMatch(/^#/);
       expect(brand.levelColorsColorblind[l]).toMatch(/^#/);
@@ -14,6 +15,7 @@ describe("brand", () => {
     expect(brand.rankVerdicts).toHaveLength(5);
     expect(brand.unlockNames).toHaveLength(6);
     expect(brand.missEmoji).toBeTruthy();
+    expect(brand.missLine).toBeTruthy();
   });
   it("uses distinct level emoji, none fish or sea themed", () => {
     const all = [...Object.values(brand.levelEmoji), brand.missEmoji];
