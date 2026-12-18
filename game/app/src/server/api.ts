@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { brand } from "@/brand/brand";
 import { dayNumber, dayResetAt } from "@/lib/day";
 import { rateLimit, ipKey } from "@/server/counters";
 
@@ -44,6 +45,11 @@ export function clientIp(req: Request): string {
 /** Per-IP limit for the low-volume write endpoints; true when the caller may proceed. */
 export function allowWrite(req: Request, name: string): boolean {
   return rateLimit(`w:${name}:${ipKey(clientIp(req))}`, 20, 60_000);
+}
+
+/** The public link in share texts: BRAND_URL from the environment, else the placeholder in brand.ts. */
+export function brandUrl(): string {
+  return process.env.BRAND_URL?.trim() || brand.url;
 }
 
 export function launchDate(): string {

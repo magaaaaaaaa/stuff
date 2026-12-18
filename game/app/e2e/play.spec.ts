@@ -400,3 +400,64 @@ test("home footer links to the privacy page", async ({ page }) => {
   await expect(page.getByRole("heading", { name: brand.t.privacy.title, level: 1 })).toBeVisible();
   await expect(page.getByTestId("privacy-operator")).toContainText("ЗАПОЛНИТЬ");
 });
+
+// ---- final fix wave ----------------------------------------------------------------------------------------
+
+test("home shows the logbook from this device's history (streak, played, average, best)", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.setItem("history", JSON.stringify({ "0": 5, "1": 300 })));
+  await page.reload();
+  const book = page.getByTestId("logbook");
+  await expect(book).toBeVisible();
+  await expect(book).toContainText(brand.t.logbookTitle);
+  await expect(book.locator("div", { hasText: brand.t.played }).first()).toContainText("1");
+  await expect(book.locator("div", { hasText: brand.t.best }).first()).toContainText("300");
+});
+
+test("an unscheduled day shows the no-round text and does not keep retrying /open", async ({ page }) => {
+  let opens = 0;
+  await page.route("**/api/open", (route) => {
+    opens++;
+    return route.fulfill({ status: 404, json: { error: "not_scheduled" } });
+  });
+  await page.goto("/play");
+  await expect(page.getByText(brand.t.noRoundToday)).toBeVisible();
+  await page.waitForTimeout(5000);
+  expect(opens).toBe(1);
+});
+
+test("the home countdown refetches /api/day at zero and moves on to the next round", async ({ page }) => {
+  let calls = 0;
+  await page.route("**/api/day", (route) => {
+    calls++;
+    const now = Date.now();
+    return route.fulfill({
+      json: calls === 1 ? { day: 1, resetAt: now + 1500, now } : { day: 2, resetAt: now + DAY, now },
+    });
+  });
+  await page.goto("/");
+  await expect(page.getByText(brand.t.roundNumber(1))).toBeVisible();
+  await expect(page.getByText(brand.t.roundNumber(2))).toBeVisible({ timeout: 10_000 });
+  expect(calls).toBeGreaterThanOrEqual(2);
+});
+
+test("a 4xx on the timeout send stops the automatic retries and leaves the manual button", async ({ page }) => {
+  await page.route("**/api/open", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    await route.fulfill({ response: res, json: { ...body, deadline: Date.now() + 4000 } });
+  });
+  let finals = 0;
+  await page.route("**/api/guess", (route) => {
+    if (route.request().postDataJSON().final) {
+      finals++;
+      return route.fulfill({ status: 400, json: { error: "bad_token" } });
+    }
+    return route.continue();
+  });
+  await page.goto("/play");
+  await expect(answerBox(page)).toBeEditable({ timeout: 10_000 });
+  await expect(page.getByRole("button", { name: brand.t.retry })).toBeVisible({ timeout: 15_000 });
+  await page.waitForTimeout(8000); // longer than the old retry backoff would have needed for several more attempts
+  expect(finals).toBe(1);
+});

@@ -10,7 +10,9 @@ export async function POST(req: Request): Promise<Response> {
   const now = Date.now();
   if (!dayIsOpen(b.day, now)) return json(409, { error: "day_over" });
   const questions = await getDay(b.day);
-  const question = questions?.find((x) => x.slot === b.q);
+  // A day nobody scheduled (the buffer ran out) is told apart so the client can say so instead of retrying.
+  if (!questions) return json(404, { error: "not_scheduled" });
+  const question = questions.find((x) => x.slot === b.q);
   if (!question) return json(404, { error: "not_found" });
   const deadline = firstDeadline(b.day, b.runId, b.q, now + PREVIEW_MS + ANSWER_MS, windowClosesAt(b.day, now));
   const openToken = signOpen({ day: b.day, runId: b.runId, deviceId: b.deviceId, q: b.q, deadline });

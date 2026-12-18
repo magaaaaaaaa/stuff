@@ -44,7 +44,7 @@ function useResetCountdown(enabled: boolean): string | null {
 }
 
 /** The results screen (spec 5.2). Practice (day 0) gets the same screen without share, logbook and countdown. */
-export function Results({ run, onPlayAgain }: { run: RunState; onPlayAgain?: () => void }) {
+export function Results({ run, onPlayAgain, shareUrl }: { run: RunState; onPlayAgain?: () => void; shareUrl?: string }) {
   const { day } = run;
   const practice = day === 0;
   const finish = run.finish;
@@ -61,7 +61,7 @@ export function Results({ run, onPlayAgain }: { run: RunState; onPlayAgain?: () 
   });
 
   const [shareState, setShareState] = useState<"idle" | "copied" | "failed">("idle");
-  const text = shareText(day, total, levels);
+  const text = shareText(day, total, levels, shareUrl);
   async function share() {
     const out = await shareResult(text);
     setShareState(out === "copied" ? "copied" : out === "failed" ? "failed" : "idle");

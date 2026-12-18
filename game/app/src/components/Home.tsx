@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { brand } from "@/brand/brand";
 import { fetchDay, type DayInfo } from "@/client/api";
 import { clock } from "@/client/clock";
+import { logbook, type Logbook as LogbookData } from "@/client/history";
 import { loadRun } from "@/client/runState";
 import { HowToPlay } from "@/components/HowToPlay";
+import { Logbook } from "@/components/Logbook";
 import { SettingsPanel } from "@/components/SettingsPanel";
 
 export function Home() {
@@ -14,12 +16,15 @@ export function Home() {
   const [now, setNow] = useState(0);
   const [played, setPlayed] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [book, setBook] = useState<LogbookData | null>(null); // from localStorage, so client-only
+  const lastRefetch = useRef(0);
 
   const load = useCallback(async () => {
     const d = await fetchDay();
     if (d) {
       setPlayed(d.day >= 1 && loadRun(d.day)?.phase === "done");
       setNow(Date.now() + d.offset);
+      setBook(logbook(d.day));
     }
     setInfo(d);
   }, []);
@@ -31,9 +36,17 @@ export function Home() {
 
   useEffect(() => {
     if (!info) return;
-    const id = setInterval(() => setNow(Date.now() + info.offset), 500);
+    const id = setInterval(() => {
+      const t = Date.now() + info.offset;
+      setNow(t);
+      // At zero the next round starts: ask the server which day it is now (and again every 3 s until it moves on).
+      if (info.day >= 1 && t >= info.resetAt && Date.now() - lastRefetch.current > 3000) {
+        lastRefetch.current = Date.now();
+        void load();
+      }
+    }, 500);
     return () => clearInterval(id);
-  }, [info]);
+  }, [info, load]);
 
   return (
     <main className="page home">
@@ -59,6 +72,7 @@ export function Home() {
           </p>
         </>
       ) : null}
+      {book ? <Logbook data={book} /> : null}
       <p>
         <Link href="/practice">{brand.t.practice}</Link>
       </p>

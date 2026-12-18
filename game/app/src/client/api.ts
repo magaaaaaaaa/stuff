@@ -28,7 +28,7 @@ export async function getJson<T>(path: string): Promise<ApiResult<T>> {
   }
 }
 
-export type DayInfo = { day: number; resetAt: number; offset: number };
+export type DayInfo = { day: number; resetAt: number; offset: number; url?: string };
 
 /**
  * GET /api/day with a clock-skew estimate: offset = server time - client time, taken at the midpoint of the
@@ -40,9 +40,14 @@ export async function fetchDay(): Promise<DayInfo | null> {
     const res = await fetch("/api/day", { cache: "no-store" });
     const t1 = Date.now();
     if (!res.ok) return null;
-    const b = (await res.json()) as { day: number; resetAt: number; now: number };
+    const b = (await res.json()) as { day: number; resetAt: number; now: number; url?: unknown };
     if (typeof b.day !== "number" || typeof b.resetAt !== "number" || typeof b.now !== "number") return null;
-    return { day: b.day, resetAt: b.resetAt, offset: b.now - (t0 + t1) / 2 };
+    return {
+      day: b.day,
+      resetAt: b.resetAt,
+      offset: b.now - (t0 + t1) / 2,
+      ...(typeof b.url === "string" && b.url ? { url: b.url } : {}),
+    };
   } catch {
     return null;
   }

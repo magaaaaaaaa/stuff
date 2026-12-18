@@ -5,6 +5,7 @@ import { setDb, type Db } from "@/db/client";
 import { finishedRuns, pickCounts, practiceGuesses, ratings, reports, suggestions } from "@/db/schema";
 import { makeTestDb, seedDay, type SeedQuestion } from "@/db/testdb";
 import { invalidateDay } from "@/server/daycache";
+import { brand } from "@/brand/brand";
 import { flushCounters } from "@/server/counters";
 import { invalidateStats } from "@/server/stats";
 import { LEVEL_POINTS, type Level } from "@/lib/scoring";
@@ -127,6 +128,16 @@ describe("GET /api/day", () => {
     expect(r.body.day).toBe(1);
     expect(r.body.resetAt).toBe(Date.parse("2027-02-01T19:00:00Z"));
     expect(Math.abs(r.body.now - Date.now())).toBeLessThan(5000); // server clock, for the client's skew offset
+  });
+});
+
+describe("GET /api/day brand url (M3)", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it("returns the placeholder by default and BRAND_URL when set", async () => {
+    vi.stubEnv("BRAND_URL", "");
+    expect((await j(dayGET())).body.url).toBe(brand.url);
+    vi.stubEnv("BRAND_URL", "https://igra.example");
+    expect((await j(dayGET())).body.url).toBe("https://igra.example");
   });
 });
 
@@ -632,6 +643,7 @@ describe("validation and secrecy", () => {
     vi.setSystemTime(Date.parse("2027-02-02T10:00:00Z")); // day 2, nothing scheduled
     const r = await open(newPlayer(2), 0);
     expect(r.status).toBe(404);
+    expect(r.body).toEqual({ error: "not_scheduled" }); // distinct from a missing slot, so the client stops retrying
   });
 });
 

@@ -12,10 +12,16 @@ afterEach(() => {
 });
 
 describe("shareText", () => {
-  it("formats name, round, score, one emoji per question and the link", () => {
+  it("is the brand.t.shareText template filled with one emoji per question and the link", () => {
+    const emojis = `${E.obvious}${E.rare}${brand.missEmoji}${E.deep}${E.gem}${E.solid}${E.deep}`;
     expect(shareText(12, 240, ["obvious", "rare", null, "deep", "gem", "solid", "deep"])).toBe(
-      `${brand.name} #12\n240\n\n${E.obvious}${E.rare}${brand.missEmoji}${E.deep}${E.gem}${E.solid}${E.deep}\n${brand.url}`,
+      brand.t.shareText(12, 240, emojis, brand.url),
     );
+  });
+  it("uses the link it is given (BRAND_URL from the server) over the placeholder", () => {
+    const text = shareText(1, 10, Array(7).fill(null), "https://game.example/x");
+    expect(text).toContain("https://game.example/x");
+    expect(text).not.toContain(brand.url);
   });
 });
 

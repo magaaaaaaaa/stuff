@@ -19,6 +19,7 @@ services:
       RECEIPT_SECRET: ${RECEIPT_SECRET:?set RECEIPT_SECRET in .env}
       IP_SALT: ${IP_SALT:?set IP_SALT in .env}
       EDITOR_PASSWORD: ${EDITOR_PASSWORD:?set EDITOR_PASSWORD in .env}
+      BRAND_URL: ${BRAND_URL:-}
       SIDECAR_URL: http://sidecar:8001
     expose:
       - "3000"

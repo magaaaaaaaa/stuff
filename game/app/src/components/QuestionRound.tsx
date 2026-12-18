@@ -19,7 +19,8 @@ type Boot =
   | { kind: "loading" }
   | { kind: "error" }
   | { kind: "soon" }
-  | { kind: "ready"; day: number; offset: number };
+  | { kind: "noRound" }
+  | { kind: "ready"; day: number; offset: number; url?: string };
 
 type GuessResponse =
   | { status: "accepted"; canonical: string; level: Level; points: number; receipt: string }
@@ -80,8 +81,10 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
     const day = practice ? 0 : info.day;
     if (day <= 0 && !practice) return setBoot({ kind: "soon" });
     setNow(Date.now() + info.offset);
+    openedFor.current = null; // a restart (after an error) opens the current slot again
+    setOpenTry((n) => n + 1);
     setRun(chooseRun(day, info.resetAt, Date.now() + info.offset));
-    setBoot({ kind: "ready", day, offset: info.offset });
+    setBoot({ kind: "ready", day, offset: info.offset, url: info.url });
   }, [practice, setRun]);
 
   useEffect(() => {
@@ -116,6 +119,13 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
         clearRun(r.day);
         setNotice({ kind: "dayOver", text: brand.t.dayOver });
         setRun(null);
+      } else if (res.status === 404 && res.body?.error === "not_scheduled") {
+        // Nobody scheduled this day (the buffer ran out): say so and stop asking.
+        setBoot({ kind: "noRound" });
+      } else if (isPermanentError(res.status)) {
+        // A client error will not fix itself: stop, and let the player start over.
+        openedFor.current = null;
+        setBoot({ kind: "error" });
       } else {
         openedFor.current = null;
         setNotice({ kind: "error", text: res.status === 0 ? brand.t.networkError : brand.t.errorGeneric });
@@ -315,6 +325,13 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
         <p><Link href="/practice">{brand.t.practice}</Link></p>
       </main>
     );
+  if (boot.kind === "noRound")
+    return (
+      <main className="page">
+        <p role="status">{practice ? brand.t.noPracticeRound : brand.t.noRoundToday}</p>
+        {homeLink}
+      </main>
+    );
   if (!run)
     return (
       <main className="page">
@@ -326,7 +343,7 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
   if (run.phase === "done")
     return (
       <main className="page">
-        <Results run={run} onPlayAgain={practice ? playAgain : undefined} />
+        <Results run={run} onPlayAgain={practice ? playAgain : undefined} shareUrl={boot.kind === "ready" ? boot.url : undefined} />
         {homeLink}
       </main>
     );
