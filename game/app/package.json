@@ -12,7 +12,8 @@
     "db:migrate": "tsx scripts/migrate.ts",
     "test:e2e": "bash scripts/e2e.sh",
     "seed:dev": "tsx scripts/seed-dev.ts",
-    "exploit-check": "tsx scripts/exploit-check.ts"
+    "exploit-check": "tsx scripts/exploit-check.ts",
+    "loadtest": "tsx scripts/loadtest.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",
@@ -26,9 +27,11 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",
+    "@types/autocannon": "^7.12.7",
     "@types/node": "^22.20.8",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "autocannon": "^9.0.0",
     "drizzle-kit": "^0.31.11",
     "eslint": "^10",
     "eslint-config-next": "16.5.3",

@@ -1,0 +1,89 @@
+# Daily rarity game (MVP)
+
+Free Russian-language daily trivia: 7 questions, 25 seconds each, and the rarer your correct answer, the more points it scores.
+Layout: `app/` (Next.js: player pages, API, editor), `sidecar/` (Python match-key service), `tools/` (drafting and Wikidata import, run outside production), `shared/` (vectors, schema, probes), `deploy/` (reverse-proxy examples).
+Design: `../docs/superpowers/specs/2026-12-17-rarity-daily-mvp-design.md`.
+
+![Question](docs/screenshots/question.png) ![Results](docs/screenshots/results.png)
+
+## Run locally
+
+Needs Node 22, Python 3.12 and PostgreSQL 16 or newer.
+
+```bash
+# 1. database
+createdb game_dev          # or any empty database
+
+# 2. match-key sidecar (only the editor needs it)
+cd sidecar && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/uvicorn app.main:app --port 8001 &
+
+# 3. app
+cd ../app && npm install
+cp .env.example .env.local     # set DATABASE_URL, LAUNCH_DATE (today's date makes today day 1), secrets
+npm run db:migrate
+npm run seed:dev               # day 0 (practice) + today + the next 2 days, 7 questions each
+npm run dev                    # http://localhost:3000
+```
+
+`seed:dev` refuses `NODE_ENV=production` and refuses any database whose name does not end in `_dev`, `_e2e` or `_test` unless you pass `--yes`.
+
+## Run the tests
+
+From `game/app` unless noted:
+
+| What | Command |
+|---|---|
+| Unit and API tests (PGlite, no setup) | `npx vitest run` and `npx tsc --noEmit` |
+| Player and editor e2e, one command | `npm run test:e2e` |
+| Sidecar | `cd ../sidecar && .venv/bin/python -m pytest -q` |
+| Tools | `cd ../tools && .venv/bin/python -m pytest -q` (create the venv from `requirements.txt` first) |
+| Anti-exploit probes against the seeded DB | `npm run exploit-check` (needs `DATABASE_URL`, `LAUNCH_DATE`) |
+| Load test | see below |
+
+`npm run test:e2e` (`scripts/e2e.sh`) assumes a Debian-style PostgreSQL 16 and root: it starts it with `pg_ctlcluster 16 main start` and creates the role and database `game_e2e` through `su postgres`. On any other setup point it at your own database with `E2E_DATABASE_URL=postgres://user:pass@host/name_e2e npm run test:e2e` (the name must end in `_e2e`, `_dev` or `_test`, because the script seeds it). It also starts the sidecar from `sidecar/.venv` (creating it if needed), runs migrations, seeds, and runs Playwright against `next dev`. Playwright needs a Chromium: it uses `/opt/pw-browsers` if present, or set `E2E_CHROMIUM`. To test an already running server (for example the production build) set `E2E_BASE_URL`.
+
+### Load test
+
+Capacity target: 500 guesses/s for 60 s on one machine, p95 < 200 ms. It must run against the production build, not `next dev`.
+
+```bash
+cd app
+export DATABASE_URL=postgres://user:pass@localhost/game_loadtest LAUNCH_DATE=$(date +%F) RECEIPT_SECRET=$(openssl rand -hex 16) IP_SALT=x
+npm run db:migrate && npm run build
+npm run loadtest -- --seed-only    # a 4,500-key synthetic question in slot 0 of today, dev questions elsewhere
+npm start &                        # same env; seed first, the server caches the day
+npm run loadtest -- --no-seed      # prints p50/p95/p99, rps, error counts, then PASS or FAIL (exit 1)
+```
+
+2,000 synthetic runs with pre-signed open tokens, distinct `X-Forwarded-For` per device, and a fixed 5% of the traffic from two abusive devices whose 429s are expected. Anything else non-2xx fails the run.
+
+## Deploy with Docker Compose
+
+```bash
+cd game
+cp .env.example .env     # fill in every value; generate secrets with: openssl rand -hex 32
+docker compose up --build -d
+curl localhost:3000/api/day
+```
+
+Services: `app` (port 3000, runs migrations on start, then the standalone Next.js server), `sidecar` (internal only), `db` (postgres:17 with the `dbdata` volume). Put a reverse proxy in front of `app`.
+
+> Status of this setup: the Dockerfiles and compose file were written but **not built or run** in the environment the MVP was developed in (no Docker daemon). What was verified instead: `next build`, then the standalone output laid out exactly as the image lays it out (`app/server.js`, `static`, `drizzle`, the bundled `migrate.cjs`, `shared/probes.ru.txt`) and started through `docker-entrypoint.sh` against PostgreSQL 16 and a uvicorn sidecar, with an editor import and approve and a full player round working. Run `docker compose up --build` once and the checks above before launch.
+
+## Production notes
+
+- **Reverse proxy.** It must overwrite `X-Forwarded-For` with the real client address (not append to it) and cap the request body size. The per-IP rate limits trust the first entry of that header, so a proxy that passes a client-supplied value lets anyone dodge them. Examples: `deploy/Caddyfile`, `deploy/nginx.conf.example`.
+- **Secrets.** Use long random values for `EDITOR_PASSWORD`, `RECEIPT_SECRET` and `IP_SALT`: `openssl rand -hex 32`. In production the app throws when either of the last two is missing. With no `EDITOR_PASSWORD` the editor login always fails. Changing `RECEIPT_SECRET` invalidates receipts and open tokens in flight.
+- **Privacy page.** `/privacy` has a placeholder for the operator's name and contact in `src/brand/brand.ts` (`t.privacy.operatorPlaceholder`). Fill it in before launch.
+- **Drafting tools** (`tools/draft.py`, `tools/wikidata_import.py`) are not part of the deployment: run them on a workstation and upload the JSON in the editor. Real Wikidata imports need `query.wikidata.org` and `wikimedia.org` reachable.
+- **Not covered by the MVP:** Redis and more than one app instance (counters and caches are in process memory).
+
+## Editor workflow
+
+1. Open `/editor` and log in with `EDITOR_PASSWORD`.
+2. Import a draft (from `tools/`) on the import page; questions arrive as drafts.
+3. Open a draft: fix answers and levels, pick exactly one gem with a note, and use the test box to try guesses.
+4. Approve: match keys are built by the sidecar, and the anti-exploit probes and key collisions must be resolved first.
+5. Put approved questions into the calendar: 7 per day, mixed types.
+6. Check the inbox for player reports and suggestions.

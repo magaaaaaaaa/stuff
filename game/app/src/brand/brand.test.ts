@@ -30,3 +30,16 @@ describe("brand", () => {
     expect(brand.t.howToPlay).toContain("25");
   });
 });
+
+describe("privacy copy", () => {
+  const text = JSON.stringify(brand.t.privacy);
+  it("states what is stored, per spec 5.4 and 5.8", () => {
+    for (const w of ["идентификатор устройства", "по вопросам", "Сколько раз выбрали", "тренировочном", "введённые ответы", "Жалобы", "оценки", "хэш", "в памяти"]) {
+      expect(text).toContain(w);
+    }
+    for (const w of ["имена", "почты", "телефонов", "аккаунтов", "рекламы"]) expect(text).toContain(w);
+  });
+  it("leaves the operator as a marked placeholder", () => {
+    expect(brand.t.privacy.operatorPlaceholder).toMatch(/^\[ЗАПОЛНИТЬ/);
+  });
+});

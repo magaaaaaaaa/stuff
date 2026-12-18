@@ -68,6 +68,9 @@ export function Home() {
         </button>
       </p>
       {showSettings ? <SettingsPanel /> : null}
+      <footer>
+        <Link href="/privacy">{brand.t.privacyLink}</Link>
+      </footer>
     </main>
   );
 }

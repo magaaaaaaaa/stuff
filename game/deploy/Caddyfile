@@ -1,0 +1,19 @@
+# Example reverse proxy for the app (Caddy 2). Replace the domain; Caddy gets the TLS certificate itself.
+#
+# Two things the app relies on:
+#  1. X-Forwarded-For must be OVERWRITTEN with the real client address, never appended to. The per-IP rate
+#     limits use its first entry, so a client-supplied header would let anyone dodge them.
+#  2. The request body must be capped. The app rejects bodies over 20 KB, but cut them off earlier.
+example.com {
+	encode zstd gzip
+
+	request_body {
+		max_size 64KB
+	}
+
+	reverse_proxy app:3000 {
+		# `header_up X-Forwarded-For {remote_host}` replaces whatever the client sent.
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Real-IP {remote_host}
+	}
+}

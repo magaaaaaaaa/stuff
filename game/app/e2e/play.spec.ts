@@ -391,3 +391,12 @@ test("/open 409 for a resumed previous-day run clears it and shows the day-over 
   await expect(page.getByText(brand.t.dayOver)).toBeVisible();
   expect(await storedRun(page, 1)).toBeNull();
 });
+
+test("home footer links to the privacy page", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: brand.t.gotIt }).click(); // first-visit how-to-play dialog
+  await page.getByRole("link", { name: brand.t.privacyLink }).click();
+  await expect(page).toHaveURL(/\/privacy$/);
+  await expect(page.getByRole("heading", { name: brand.t.privacy.title, level: 1 })).toBeVisible();
+  await expect(page.getByTestId("privacy-operator")).toContainText("ЗАПОЛНИТЬ");
+});

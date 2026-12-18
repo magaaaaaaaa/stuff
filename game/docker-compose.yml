@@ -1,0 +1,47 @@
+# Production-style stack: app (3000) + sidecar (internal only) + Postgres 17 with a volume.
+# Usage: cp .env.example .env  (edit the secrets)  then  docker compose up --build -d
+# Put a reverse proxy in front of `app` (see deploy/Caddyfile); do not expose it to the internet directly.
+services:
+  app:
+    build:
+      context: .
+      dockerfile: app/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      sidecar:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://game:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/game
+      LAUNCH_DATE: ${LAUNCH_DATE:?set LAUNCH_DATE in .env}
+      RECEIPT_SECRET: ${RECEIPT_SECRET:?set RECEIPT_SECRET in .env}
+      IP_SALT: ${IP_SALT:?set IP_SALT in .env}
+      EDITOR_PASSWORD: ${EDITOR_PASSWORD:?set EDITOR_PASSWORD in .env}
+      SIDECAR_URL: http://sidecar:8001
+    ports:
+      - "${APP_PORT:-3000}:3000"
+
+  sidecar:
+    build: ./sidecar
+    restart: unless-stopped
+    expose:
+      - "8001"
+
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: game
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: game
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U game -d game"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  dbdata:

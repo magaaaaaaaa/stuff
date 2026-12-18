@@ -3,6 +3,8 @@ import path from "node:path";
 import { defineConfig } from "@playwright/test";
 
 const PORT = Number(process.env.E2E_PORT ?? 3100);
+/** Set to test an already running server (e.g. the production build) instead of starting `next dev`. */
+const BASE_URL = process.env.E2E_BASE_URL;
 
 /** Preinstalled Chromium (any revision) when Playwright's own download is not available. */
 function chromiumPath(): string | undefined {
@@ -20,15 +22,17 @@ export default defineConfig({
   workers: 1,
   reporter: "list",
   use: {
-    baseURL: `http://localhost:${PORT}`,
+    baseURL: BASE_URL ?? `http://localhost:${PORT}`,
     trace: "off",
     launchOptions: { executablePath: chromiumPath(), args: ["--no-sandbox"] },
   },
-  webServer: {
-    // DATABASE_URL and LAUNCH_DATE come from the environment (scripts/e2e.sh sets them).
-    command: `npx next dev -p ${PORT}`,
-    url: `http://localhost:${PORT}/api/day`,
-    reuseExistingServer: false,
-    timeout: 120_000,
-  },
+  webServer: BASE_URL
+    ? undefined
+    : {
+        // DATABASE_URL and LAUNCH_DATE come from the environment (scripts/e2e.sh sets them).
+        command: `npx next dev -p ${PORT}`,
+        url: `http://localhost:${PORT}/api/day`,
+        reuseExistingServer: false,
+        timeout: 120_000,
+      },
 });
