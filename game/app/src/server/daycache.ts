@@ -3,6 +3,7 @@ import { getDb } from "@/db/client";
 import { answers, daySlots, questionVersions } from "@/db/schema";
 import { buildIndex, type AnswerInfo, type QuestionIndex } from "@/lib/match/matcher";
 import type { QuestionType } from "@/lib/scoring";
+import { currentDay } from "@/server/api";
 
 export type DayQuestion = {
   slot: number;
@@ -14,6 +15,7 @@ export type DayQuestion = {
 };
 
 const NULL_TTL_MS = 60_000;
+export const DAYS_KEPT_BEHIND = 1;
 
 type Entry = { promise: Promise<DayQuestion[] | null>; nullAt?: number };
 const cache = new Map<number, Entry>();
@@ -78,7 +80,24 @@ export function getDay(day: number): Promise<DayQuestion[] | null> {
     },
   );
   cache.set(day, entry);
+  evictOld(day);
   return entry.promise;
+}
+
+/** Drops cached days older than today - 1 (still open for 30 min after reset); practice (day 0) stays. */
+function evictOld(keep: number): void {
+  let today: number;
+  try {
+    today = currentDay();
+  } catch {
+    return; // no LAUNCH_DATE (tooling): nothing to compare with
+  }
+  for (const d of cache.keys()) if (d !== 0 && d !== keep && d < today - DAYS_KEPT_BEHIND) cache.delete(d);
+}
+
+/** Days currently held (tests). */
+export function cachedDays(): number[] {
+  return [...cache.keys()];
 }
 
 export function invalidateDay(day: number): void {

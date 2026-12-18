@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { setDb, type Db } from "@/db/client";
 import { makeTestDb, seedDay, type SeedQuestion } from "@/db/testdb";
 import { match } from "@/lib/match/matcher";
-import { getDay, invalidateDay } from "./daycache";
+import { cachedDays, getDay, invalidateDay } from "./daycache";
 
 const fixture: SeedQuestion[] = [0, 1, 2, 3, 4, 5, 6].map((i) => ({
   text: `Вопрос ${i}`,
@@ -65,5 +65,30 @@ describe("getDay", () => {
     invalidateDay(98);
     expect(await getDay(98)).toHaveLength(7);
     invalidateDay(98);
+  });
+});
+
+describe("eviction (M4)", () => {
+  it("drops days older than today - 1 on the next load and keeps day 0, yesterday and today", async () => {
+    vi.stubEnv("LAUNCH_DATE", "2027-02-01");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (const d of [0, 1, 2, 3, 4, 5]) invalidateDay(d);
+      await seedDay(db, 0, fixture);
+      for (const d of [2, 3, 4]) await seedDay(db, d, fixture);
+      vi.setSystemTime(Date.parse("2027-02-02T10:00:00Z")); // day 2
+      await getDay(0);
+      await getDay(1);
+      await getDay(2);
+      expect(cachedDays().sort()).toEqual([0, 1, 2]); // yesterday (1) is kept
+      vi.setSystemTime(Date.parse("2027-02-04T10:00:00Z")); // day 4: day 1 is older than today - 1
+      await getDay(4);
+      expect(cachedDays().sort()).toEqual([0, 4]); // days 1 and 2 are older than yesterday (3); practice stays
+      await getDay(3);
+      expect(cachedDays().sort()).toEqual([0, 3, 4]);
+    } finally {
+      vi.unstubAllEnvs();
+      for (const d of [0, 1, 2, 3, 4, 5]) invalidateDay(d);
+    }
   });
 });

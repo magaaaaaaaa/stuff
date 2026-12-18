@@ -486,13 +486,13 @@ describe("editor API", () => {
     expect(codes.slice(10)).toEqual([429, 429]);
   });
 
-  it("a global failed-login limit holds against rotating X-Forwarded-For", async () => {
+  it("a global failed-login ceiling of 200 per 10 minutes holds against rotating X-Forwarded-For (R22)", async () => {
     const codes: number[] = [];
-    for (let i = 0; i < 32; i++) {
-      codes.push((await loginPOST(post("/api/editor/login", { password: "x" }, { "x-forwarded-for": `198.51.100.${i}` }))).status);
+    for (let i = 0; i < 202; i++) {
+      codes.push((await loginPOST(post("/api/editor/login", { password: "x" }, { "x-forwarded-for": `198.51.${i >> 8}.${i & 255}` }))).status);
     }
-    expect(codes.slice(0, 30).every((c) => c === 401)).toBe(true);
-    expect(codes.slice(30)).toEqual([429, 429]);
+    expect(codes.slice(0, 200).every((c) => c === 401)).toBe(true);
+    expect(codes.slice(200)).toEqual([429, 429]);
     // Even the right password is refused for the rest of the window.
     expect((await loginPOST(post("/api/editor/login", { password: "correct horse" }, { "x-forwarded-for": "192.0.2.1" }))).status).toBe(429);
   });

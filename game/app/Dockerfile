@@ -19,6 +19,7 @@ RUN npx esbuild scripts/migrate.ts --bundle --platform=node --format=cjs --outfi
 FROM node:22-slim AS run
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
+    NEXT_MANUAL_SIG_HANDLE=true \
     PORT=3000 \
     HOSTNAME=0.0.0.0 \
     PROBES_FILE=/srv/shared/probes.ru.txt

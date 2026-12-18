@@ -78,6 +78,8 @@ Services: `proxy` (Caddy on ports 80/443, the only public entry; set `SITE_ADDRE
 - **Share link.** Set `BRAND_URL` (public address of the game) in `.env`: it is the link in every share text. Unset, the share text carries the placeholder `https://example.invalid` from `src/brand/brand.ts`. It is part of the launch checklist, with the privacy page below.
 - **Privacy page.** `/privacy` has a placeholder for the operator's name and contact in `src/brand/brand.ts` (`t.privacy.operatorPlaceholder`). Fill it in before launch.
 - **Drafting tools** (`tools/draft.py`, `tools/wikidata_import.py`) are not part of the deployment: run them on a workstation and upload the JSON in the editor. Real Wikidata imports need `query.wikidata.org` and `wikimedia.org` reachable.
+- **Restarts.** Pick counts are written every 5 s and on SIGTERM/SIGINT (the image sets `NEXT_MANUAL_SIG_HANDLE=true` so the app flushes before exiting). Everything else held in memory is lost on a restart or deploy: the per-question answer locks and first deadlines (so a question that was opened but not answered is reopened with a fresh 25 s clock) and the rate-limit windows. Deploy at a quiet hour, and not inside the 30 minutes after the daily reset.
+- **Editor login lock.** Failed logins are limited to 10 a minute per address, plus a global ceiling of 200 failures per 10 minutes that makes every login return 429 until the window ends.
 - **Not covered by the MVP:** Redis and more than one app instance (counters and caches are in process memory).
 
 ## Editor workflow
