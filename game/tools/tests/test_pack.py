@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -153,3 +154,53 @@ def test_changed_idea_is_redrafted(tmp_path):
     # an unchanged rerun makes no calls
     pack.main([tsv(tmp_path, "filter\tДельта\n"), str(out), "--expand", "0"])
     assert route.call_count == 2
+
+
+# ---- P2: per-idea expand column -----------------------------------------------------------------------------------
+
+def counting(request):
+    """Draft replies are an echo; verify replies are empty. Expansion turns add nothing."""
+    if "invalid" in json.loads(request.content)["generationConfig"]["responseSchema"]["properties"]:
+        return reply({"invalid": []})
+    task = json.loads(request.content)["contents"][-1]["parts"][0]["text"]
+    if "«" not in task:  # an expansion turn
+        return reply({"version": 1, "questions": [{"text": "x", "type": "filter", "answers": []}]})
+    return doc_for(request)
+
+
+def test_read_ideas_parses_optional_expand(tmp_path):
+    text = "filter\tА\nfilter\tБ\t0\nfilter\tВ\t5\n"
+    assert pack.read_ideas(Path(tsv(tmp_path, text))) == [("filter", "А", None), ("filter", "Б", 0), ("filter", "В", 5)]
+
+
+@pytest.mark.parametrize("col", ["6", "-1", "x", "", "1\t2"])
+def test_read_ideas_rejects_bad_expand(tmp_path, col):
+    with pytest.raises(ValueError):
+        pack.read_ideas(Path(tsv(tmp_path, f"filter\tА\t{col}\n")))
+
+
+@respx.mock
+def test_per_idea_expand_overrides_global(tmp_path):
+    route = respx.post(URL).mock(side_effect=counting)
+    out = tmp_path / "out"
+    assert pack.main([tsv(tmp_path, "filter\tАльфа\t0\nfilter\tБета\n"), str(out), "--jobs", "1", "--expand", "1"]) == 0
+    # Альфа: 1 call (expand 0); Бета: draft + 1 expansion turn (adds nothing, so no verify)
+    assert route.call_count == 3
+    d = json.loads((out / "drafts" / "001.json").read_text(encoding="utf-8"))
+    assert d["expand"] == 0
+    assert "expand" not in json.loads((out / "drafts" / "002.json").read_text(encoding="utf-8"))
+    assert set(json.loads((out / "pack.json").read_text(encoding="utf-8"))) == {"version", "questions"}
+
+
+@respx.mock
+def test_changed_expand_column_redrafts_on_resume(tmp_path):
+    route = respx.post(URL).mock(side_effect=counting)
+    out = tmp_path / "out"
+    pack.main([tsv(tmp_path, "filter\tАльфа\t0\n"), str(out), "--expand", "0"])
+    assert route.call_count == 1
+    pack.main([tsv(tmp_path, "filter\tАльфа\t0\n"), str(out), "--expand", "0"])
+    assert route.call_count == 1  # unchanged: skipped
+    assert pack.main([tsv(tmp_path, "filter\tАльфа\t1\n"), str(out), "--expand", "0"]) == 0
+    assert route.call_count == 3  # redrafted with one expansion turn
+    pack.main([tsv(tmp_path, "filter\tАльфа\n"), str(out), "--expand", "0"])
+    assert route.call_count == 4  # column removed: redrafted again

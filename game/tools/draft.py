@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -44,13 +45,13 @@ def build_task(idea: str | None, ideas: int | None, qtype: str) -> str:
     )
 
 
-def generate(client: httpx.Client, model: str, key: str, contents: list[dict], system: str) -> str:
+def generate(client: httpx.Client, model: str, key: str, contents: list[dict], system: str, schema: dict | None = None) -> str:
     body = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": contents,
         "generationConfig": {
             "responseMimeType": "application/json",
-            "responseSchema": gemini_response_schema(),
+            "responseSchema": schema or gemini_response_schema(),
             "temperature": 0.7,
         },
     }
@@ -128,41 +129,100 @@ def merge_answers(existing: list[dict], new: list[dict]) -> list[dict]:
     return added
 
 
+MAX_NEW_PER_TURN = 80
+
+VERIFY_SYSTEM = "Ты строгий редактор викторины. Проверяешь, подходят ли ответы к вопросу. Отвечаешь только JSON по схеме."
+VERIFY_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {"invalid": {"type": "ARRAY", "items": {
+        "type": "OBJECT",
+        "properties": {"text": {"type": "STRING"}, "reason": {"type": "STRING"}},
+        "required": ["text", "reason"],
+    }}},
+    "required": ["invalid"],
+}
+
+
+def expansion_schema() -> dict:
+    """The draft response schema without `minItems` on answers, so the model is allowed to return none."""
+    schema = copy.deepcopy(gemini_response_schema())
+    schema["properties"]["questions"]["items"]["properties"]["answers"].pop("minItems", None)
+    return schema
+
+
 def expansion_request(texts: list[str]) -> str:
     return (
-        "Список ответов неполный: любой верный ответ, которого нет в списке, игрок не получит. "
-        "Добавь ещё не менее 60 верных ответов на тот же вопрос, которых ещё НЕТ в списке ниже "
-        "(с учётом другого написания, формы и «е»/«ё»). Верни тот же JSON: один вопрос с тем же текстом "
+        "Игрок получает очки только за ответы из списка, а неверный ответ в списке засчитает неверную догадку. "
+        "Поэтому неверный ответ хуже пропущенного. Добавь новые ответы на тот же вопрос, которых ещё НЕТ в списке ниже "
+        "(с учётом другого написания, формы и «е»/«ё»), только если они строго подходят под вопрос и его уточнение в скобках, "
+        "действительно существуют и ты в них уверен. Не добавляй: варианты и более длинные официальные названия уже названных ответов "
+        "(им место в алиасах существующего ответа, их трогать не нужно); исторические, вымышленные или предполагаемые объекты, "
+        "если вопрос их не допускает. Если список уже полон или уверенных новых ответов не осталось, верни пустой список `answers`. "
+        f"Не больше {MAX_NEW_PER_TURN} новых ответов за раз. Верни тот же JSON: один вопрос с тем же текстом "
         "и в `answers` только новые ответы, уровни по тем же правилам. Уже названные:\n"
         + "; ".join(texts)
     )
 
 
+def verify_request(question_text: str, new_texts: list[str]) -> str:
+    return (
+        f"Вопрос викторины (с уточнением в скобках, если оно есть): «{question_text}»\n"
+        "Ниже предложенные ответы. Укажи в `invalid` те, которые НЕ подходят строго под вопрос и его уточнение: "
+        "не та категория, не существуют на самом деле, дубликат или вариант названия другого ответа из списка, "
+        "выходят за ограничение вопроса, историческое, вымышленное или предполагаемое, если вопрос это не допускает. "
+        "Для каждого дай `text` ровно как в списке и короткую `reason`. Если все подходят, верни пустой список. Ответы:\n"
+        + "\n".join(new_texts)
+    )
+
+
+def verify_new_answers(client: httpx.Client, model: str, key: str, question_text: str, new: list[dict]) -> set[str]:
+    """Fresh one-turn check of the new answers; returns the norm keys of those that must be dropped."""
+    text = generate(client, model, key, [{"role": "user", "parts": [{"text": verify_request(question_text, [a["text"] for a in new])}]}],
+                    VERIFY_SYSTEM, VERIFY_SCHEMA)
+    invalid = json.loads(text)["invalid"]
+    if not isinstance(invalid, list) or not all(isinstance(i, dict) and isinstance(i.get("text"), str) for i in invalid):
+        raise ValueError("invalid must be a list of objects with text")
+    return {norm_key(i["text"]) for i in invalid}
+
+
 def expand(client: httpx.Client, model: str, key: str, doc: dict, history: list[dict], rounds: int) -> dict:
-    """Run up to `rounds` follow-up turns asking for more answers; never loses the base draft."""
+    """Run up to `rounds` follow-up turns asking for more answers, each checked by a verify call.
+
+    Never loses the base draft; a turn whose verification fails adds nothing and ends expansion.
+    """
     system = PROMPT_PATH.read_text(encoding="utf-8")
     contents = list(history)
     question = doc["questions"][0]
     for n in range(1, rounds + 1):
         contents.append({"role": "user", "parts": [{"text": expansion_request([a["text"] for a in question["answers"]])}]})
         try:
-            text = generate(client, model, key, contents, system)
+            text = generate(client, model, key, contents, system, expansion_schema())
             reply = json.loads(text)
             new = reply["questions"][0]["answers"]
             if not isinstance(new, list) or not all(isinstance(a, dict) and isinstance(a.get("text"), str) for a in new):
                 raise ValueError("answers must be a list of objects with text")
-            merged = {"version": 1, "questions": [{**question, "answers": question["answers"] + merge_answers(question["answers"], new)}]}
-            errors = validate(merged)
-            if errors:
-                raise ValueError("; ".join(errors[:3]))
+            proposed = merge_answers(question["answers"], new)
         except (DraftError, ValueError, KeyError, IndexError, TypeError) as e:  # JSONDecodeError is a ValueError
             print(f"expansion {n}: failed, keeping {len(question['answers'])} answers: {e}", file=sys.stderr)
             break
-        added = len(merged["questions"][0]["answers"]) - len(question["answers"])
+        if not proposed:
+            print(f"expansion {n}: +0, nothing new, done", file=sys.stderr)
+            break
+        try:
+            bad = verify_new_answers(client, model, key, question["text"], proposed)
+        except (DraftError, ValueError, KeyError, IndexError, TypeError) as e:
+            print(f"expansion {n}: verify failed, dropping its {len(proposed)} additions and stopping: {e}", file=sys.stderr)
+            break
+        kept = [a for a in proposed if not any(k in bad for k in _answer_keys(a))]
+        merged = {"version": 1, "questions": [{**question, "answers": question["answers"] + kept}]}
+        errors = validate(merged)
+        if errors:
+            print(f"expansion {n}: failed, keeping {len(question['answers'])} answers: {'; '.join(errors[:3])}", file=sys.stderr)
+            break
         question = merged["questions"][0]
-        print(f"expansion {n}: +{added} answers (total {len(question['answers'])})", file=sys.stderr)
+        print(f"expansion {n}: +{len(proposed)}, verify dropped {len(proposed) - len(kept)} → +{len(kept)} (total {len(question['answers'])})", file=sys.stderr)
         contents.append({"role": "model", "parts": [{"text": text}]})
-        if added < MIN_NEW_ANSWERS:
+        if len(kept) < MIN_NEW_ANSWERS:
             break
     return {**doc, "questions": [question, *doc["questions"][1:]]}
 

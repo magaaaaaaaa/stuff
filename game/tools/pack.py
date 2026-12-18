@@ -2,7 +2,7 @@
 
     GEMINI_MODEL=... GEMINI_API_KEY=... python pack.py ideas.tsv out/ [--jobs 4] [--expand 2]
 
-IDEAS_TSV has lines `type<TAB>idea` (blank lines and lines starting with # are skipped). Each idea is drafted into
+IDEAS_TSV has lines `type<TAB>idea[<TAB>expand]` (an optional 0..5 overrides --expand for that idea; blank lines and lines starting with # are skipped). Each idea is drafted into
 OUT_DIR/drafts/NNN.json (NNN = 1-based index among the ideas; existing files are skipped), then all of them are
 merged in order into OUT_DIR/pack.json. Exit code 1 if any idea failed.
 """
@@ -22,29 +22,35 @@ import draft
 from draft_schema import quality_warnings, validate
 
 
-def read_ideas(path: Path) -> list[tuple[str, str]]:
+def read_ideas(path: Path) -> list[tuple[str, str, int | None]]:
     ideas = []
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        qtype, sep, idea = line.partition("\t")
-        qtype, idea = qtype.strip(), idea.strip()
+        qtype, sep, rest = line.partition("\t")
+        idea, sep2, col = rest.partition("\t")
+        qtype, idea, col = qtype.strip(), idea.strip(), col.strip()
         if not sep or not idea or qtype not in draft.TYPES:
-            raise ValueError(f"{path}:{n}: expected `type<TAB>idea` with type one of {', '.join(draft.TYPES)}")
-        ideas.append((qtype, idea))
+            raise ValueError(f"{path}:{n}: expected `type<TAB>idea[<TAB>expand]` with type one of {', '.join(draft.TYPES)}")
+        expand = None
+        if sep2:
+            if not col.isdigit() or not 0 <= int(col) <= draft.MAX_EXPAND:
+                raise ValueError(f"{path}:{n}: the third column must be an expand count 0..{draft.MAX_EXPAND}, got «{col}»")
+            expand = int(col)
+        ideas.append((qtype, idea, expand))
     return ideas
 
 
 RETRY_DELAY = 3.0
 
 
-def load_existing(path: Path, qtype: str, idea: str) -> dict | None:
+def load_existing(path: Path, qtype: str, idea: str, expand: int | None = None) -> dict | None:
     """A previous draft for exactly this idea, or None (missing, unreadable, invalid or from another idea)."""
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-        if doc.get("idea") != idea or doc.get("ideaType") != qtype:
+        if doc.get("idea") != idea or doc.get("ideaType") != qtype or doc.get("expand") != expand:
             return None
-        body = {k: v for k, v in doc.items() if k not in ("idea", "ideaType")}
+        body = {k: v for k, v in doc.items() if k not in ("idea", "ideaType", "expand")}
         return body if not validate(body) else None
     except (OSError, ValueError, AttributeError):
         return None
@@ -103,17 +109,19 @@ def main(argv: list[str] | None = None) -> int:
     files = [drafts / f"{i:03d}.json" for i in range(1, len(ideas) + 1)]
 
     def work(i: int) -> str | None:
-        qtype, idea = ideas[i]
-        if load_existing(files[i], qtype, idea) is not None:
+        qtype, idea, override = ideas[i]
+        if load_existing(files[i], qtype, idea, override) is not None:
             return None
         if files[i].exists():
             print(f"{files[i].name}: stale or unreadable, redrafting", file=sys.stderr)
         try:
-            doc = draft_one(model, key, qtype, idea, args.expand)
+            doc = draft_one(model, key, qtype, idea, args.expand if override is None else override)
         except Exception as e:
             return str(e)
         tmp = files[i].with_suffix(".tmp")
         doc = {**doc, "idea": idea, "ideaType": qtype}  # stripped again when the pack is merged
+        if override is not None:
+            doc["expand"] = override
         tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         tmp.replace(files[i])
         return None
@@ -123,8 +131,8 @@ def main(argv: list[str] | None = None) -> int:
 
     questions, failed = [], []
     print(f"{'#':>3}  {'answers':>7}  levels / warnings")
-    for i, (qtype, idea) in enumerate(ideas):
-        doc = load_existing(files[i], qtype, idea)
+    for i, (qtype, idea, override) in enumerate(ideas):
+        doc = load_existing(files[i], qtype, idea, override)
         if doc is None:
             failed.append((i + 1, idea, errors[i] or "no valid draft file"))
             continue

@@ -1,5 +1,6 @@
 import copy
 import json
+import re
 
 import httpx
 import pytest
@@ -39,6 +40,27 @@ def more(n, prefix="Новый", **first):
     return doc_of(items)
 
 
+def verify_reply(*invalid):
+    return reply({"invalid": [{"text": t, "reason": "не подходит"} for t in invalid]})
+
+
+def is_verify(request):
+    return "invalid" in json.loads(request.content)["generationConfig"]["responseSchema"]["properties"]
+
+
+def scripted(draft_replies, verify_replies=()):
+    """Mock side_effect: verify calls (recognised by their schema) take from verify_replies, default none invalid."""
+    drafts, verifies = iter(draft_replies), iter(verify_replies)
+
+    def side(request):
+        if is_verify(request):
+            r = next(verifies, None)
+            return verify_reply() if r is None else r
+        return next(drafts)
+
+    return side
+
+
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
     monkeypatch.setenv("GEMINI_MODEL", "test-model")
@@ -64,7 +86,7 @@ def test_expansion_merges_dedupes_and_demotes(tmp_path):
         ans("новый г", "deep"),                              # duplicate within the batch
         ans("Новый Д"), ans("Новый Е"), ans("Новый Ж"),
     ])
-    route = respx.post(URL).mock(side_effect=[reply(BASE), reply(extra), reply(more(0))])
+    route = respx.post(URL).mock(side_effect=scripted([reply(BASE), reply(extra), reply(more(0))]))
     code, doc = run(tmp_path, "--expand", "2")
     assert code == 0
     answers = doc["questions"][0]["answers"]
@@ -79,16 +101,16 @@ def test_expansion_merges_dedupes_and_demotes(tmp_path):
     body = json.loads(route.calls[1].request.content)
     assert [c["role"] for c in body["contents"]] == ["user", "model", "user"]
     last = body["contents"][-1]["parts"][0]["text"]
-    assert "60" in last and "Зебра" in last and "Окапи" in last
-    assert route.call_count == 3  # 6 new (>= 5) continues; the second turn adds 0 and stops
+    assert "Зебра" in last and "Окапи" in last
+    assert route.call_count == 4  # base, turn 1 (+6), its verify, turn 2 (adds 0, no verify) and stop
 
 
 @respx.mock
 def test_runs_requested_rounds_and_stops_early(tmp_path):
-    route = respx.post(URL).mock(side_effect=[reply(BASE), reply(more(10, "А")), reply(more(3, "Б")), reply(more(10, "В"))])
+    route = respx.post(URL).mock(side_effect=scripted([reply(BASE), reply(more(10, "А")), reply(more(3, "Б")), reply(more(10, "В"))]))
     code, doc = run(tmp_path, "--expand", "3")
     assert code == 0
-    assert route.call_count == 3  # third call added only 3 (< 5): stop, fourth never made
+    assert route.call_count == 5  # base + 2 x (turn, verify); turn 2 added only 3 (< 5): stop
     assert len(doc["questions"][0]["answers"]) == 6 + 10 + 3
 
 
@@ -102,9 +124,9 @@ def test_expand_zero_makes_one_call(tmp_path):
 
 @respx.mock
 def test_default_expand_is_two(tmp_path):
-    route = respx.post(URL).mock(side_effect=[reply(BASE), reply(more(10, "А")), reply(more(10, "Б")), reply(more(10, "В"))])
+    route = respx.post(URL).mock(side_effect=scripted([reply(BASE), reply(more(10, "А")), reply(more(10, "Б")), reply(more(10, "В"))]))
     run(tmp_path)
-    assert route.call_count == 3
+    assert route.call_count == 5  # base + 2 x (turn, verify)
 
 
 def test_expand_range_checked(tmp_path, capsys):
@@ -119,7 +141,7 @@ def test_expand_range_checked(tmp_path, capsys):
 ])
 @respx.mock
 def test_failed_expansion_keeps_base(tmp_path, capsys, bad):
-    route = respx.post(URL).mock(side_effect=[reply(BASE), bad, reply(more(10))])
+    route = respx.post(URL).mock(side_effect=scripted([reply(BASE), bad, reply(more(10))]))
     code, doc = run(tmp_path, "--expand", "2")
     assert code == 0
     assert route.call_count == 2  # expansion ends at the first failure
@@ -129,7 +151,7 @@ def test_failed_expansion_keeps_base(tmp_path, capsys, bad):
 
 @respx.mock
 def test_failure_in_later_round_keeps_earlier_additions(tmp_path):
-    respx.post(URL).mock(side_effect=[reply(BASE), reply(more(10, "А")), httpx.Response(503, text="x")])
+    respx.post(URL).mock(side_effect=scripted([reply(BASE), reply(more(10, "А")), httpx.Response(503, text="x")]))
     code, doc = run(tmp_path, "--expand", "3")
     assert code == 0 and len(doc["questions"][0]["answers"]) == 16
 
@@ -195,3 +217,116 @@ def test_idea_is_stripped(tmp_path):
     out = tmp_path / "o.json"
     assert draft.main(["--idea", f"  {IDEA}  ", "--type", "property", "--expand", "0", "--out", str(out)]) == 0
     assert json.loads(out.read_text(encoding="utf-8"))["questions"][0]["text"] == IDEA
+
+
+# ---- P2: safe expansion -------------------------------------------------------------------------------------------
+
+def texts_of(doc):
+    return [a["text"] for a in doc["questions"][0]["answers"]]
+
+
+@respx.mock
+def test_empty_expansion_turn_stops(tmp_path):
+    route = respx.post(URL).mock(side_effect=scripted([reply(BASE), reply(more(0)), reply(more(10))]))
+    code, doc = run(tmp_path, "--expand", "3")
+    assert code == 0 and route.call_count == 2  # no verify call for nothing, no third turn
+    assert texts_of(doc) == texts_of(BASE)
+
+
+@respx.mock
+def test_verify_drops_invalid_answers(tmp_path, capsys):
+    route = respx.post(URL).mock(side_effect=scripted(
+        [reply(BASE), reply(more(10, "А"))],
+        [verify_reply("А 1", "а 2", "Нет такого"), ],  # case-insensitive match; unknown text ignored
+    ))
+    code, doc = run(tmp_path, "--expand", "1")
+    assert code == 0
+    assert texts_of(doc) == texts_of(BASE) + [f"А {i}" for i in (0, 3, 4, 5, 6, 7, 8, 9)]
+    assert "expansion 1: +10, verify dropped 2 → +8" in capsys.readouterr().err
+    assert validate(doc) == []
+
+
+@respx.mock
+def test_verify_request_is_fresh_and_sees_only_new_answers(tmp_path):
+    route = respx.post(URL).mock(side_effect=scripted([reply(BASE), reply(more(6, "Н"))]))
+    run(tmp_path, "--expand", "1")
+    verify = [c.request for c in route.calls if is_verify(c.request)]
+    assert len(verify) == 1
+    body = json.loads(verify[0].content)
+    assert [c["role"] for c in body["contents"]] == ["user"]
+    text = body["contents"][0]["parts"][0]["text"]
+    assert IDEA in text and all(f"Н {i}" in text for i in range(6))
+    assert "Зебра" not in text and "Окапи" not in text
+    assert route.calls[2].request.url == route.calls[1].request.url  # same model endpoint
+    schema = body["generationConfig"]["responseSchema"]
+    assert set(schema["properties"]) == {"invalid"}
+    assert set(schema["properties"]["invalid"]["items"]["properties"]) == {"text", "reason"}
+
+
+@respx.mock
+def test_verify_sees_clarifier_in_text(tmp_path):
+    base = copy.deepcopy(BASE)
+    base["questions"][0]["text"] = f"{IDEA} (животное)"
+    route = respx.post(URL).mock(side_effect=scripted([reply(base), reply(more(6, "Н"))]))
+    run(tmp_path, "--expand", "1")
+    verify = [c.request for c in route.calls if is_verify(c.request)][0]
+    assert f"{IDEA} (животное)" in json.loads(verify.content)["contents"][0]["parts"][0]["text"]
+
+
+@pytest.mark.parametrize("bad", [
+    httpx.Response(500, json={"error": {"message": "boom"}}),
+    httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "not json"}]}}]}),
+    reply({"nothing": []}),
+])
+@respx.mock
+def test_verify_failure_discards_turn_but_keeps_earlier_turns(tmp_path, capsys, bad):
+    route = respx.post(URL).mock(side_effect=scripted(
+        [reply(BASE), reply(more(10, "А")), reply(more(10, "Б")), reply(more(10, "В"))],
+        [verify_reply(), bad],
+    ))
+    code, doc = run(tmp_path, "--expand", "3")
+    assert code == 0
+    assert texts_of(doc) == texts_of(BASE) + [f"А {i}" for i in range(10)]  # turn 2 dropped, turn 3 never made
+    assert route.call_count == 5
+    assert "verify failed" in capsys.readouterr().err
+
+
+@respx.mock
+def test_verify_failure_on_first_turn_keeps_base(tmp_path):
+    respx.post(URL).mock(side_effect=scripted([reply(BASE), reply(more(10))], [httpx.Response(500, text="x")]))
+    code, doc = run(tmp_path, "--expand", "2")
+    assert code == 0 and texts_of(doc) == texts_of(BASE)
+
+
+@respx.mock
+def test_early_stop_applies_after_verify(tmp_path):
+    route = respx.post(URL).mock(side_effect=scripted(
+        [reply(BASE), reply(more(8, "А")), reply(more(10, "Б"))],
+        [verify_reply("А 0", "А 1", "А 2", "А 3", "А 4")],
+    ))
+    code, doc = run(tmp_path, "--expand", "3")
+    assert len(texts_of(doc)) == 6 + 3  # 8 proposed, 5 dropped: +3 (< 5) is kept but ends expansion
+    assert route.call_count == 3
+
+
+def test_expansion_prompt_has_no_minimum_and_allows_empty():
+    p = draft.expansion_request(["Зебра", "Тигр"])
+    assert not re.search(r"не менее|минимум|at least|\b60\b", p)
+    assert "пустой" in p and "80" in p and "Зебра; Тигр" in p
+    for word in ("алиас", "истор", "вымышл"):
+        assert word in p
+
+
+def test_verify_prompt_mentions_criteria():
+    p = draft.verify_request("Назовите штат США", ["Бостон"])
+    assert "Назовите штат США" in p and "Бостон" in p
+
+
+@respx.mock
+def test_expansion_schema_allows_empty_answers(tmp_path):
+    route = respx.post(URL).mock(side_effect=scripted([reply(BASE), reply(more(0))]))
+    run(tmp_path, "--expand", "1")
+    first = json.loads(route.calls[0].request.content)["generationConfig"]["responseSchema"]
+    turn = json.loads(route.calls[1].request.content)["generationConfig"]["responseSchema"]
+    assert first["properties"]["questions"]["items"]["properties"]["answers"]["minItems"] == 1
+    assert "minItems" not in turn["properties"]["questions"]["items"]["properties"]["answers"]
