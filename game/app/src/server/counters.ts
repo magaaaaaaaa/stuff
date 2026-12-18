@@ -82,55 +82,94 @@ export function rateLimit(key: string, max: number, windowMs: number): boolean {
   return w.n <= max;
 }
 
-// ---- first deadline --------------------------------------------------------
+// ---- first deadline and first receipt ----------------------------------------
 
-const DEADLINE_TTL_MS = 2 * 3600_000;
-// Insertion-ordered with a uniform TTL, so expired entries are always at the front.
-const deadlines = new Map<string, { value: number; at: number }>();
+/** Hard ceiling per map: a flood of fresh run ids can never grow memory past this (oldest entries go first). */
+export const MAX_LOCK_ENTRIES = 500_000;
 
-/** The first proposed deadline for (runId, q) wins for 2 h, so reopening a question cannot reset its clock. */
-export function firstDeadline(runId: string, q: number, proposed: number): number {
-  const key = `${runId}:${q}`;
-  const now = Date.now();
-  const hit = deadlines.get(key);
-  if (hit && now - hit.at < DEADLINE_TTL_MS) return hit.value;
-  deadlines.delete(key); // re-insert at the back
-  for (const [k, v] of deadlines) {
-    if (now - v.at < DEADLINE_TTL_MS) break;
-    deadlines.delete(k);
+type Held<T> = { value: T; expires: number };
+
+/** Insertion-ordered map of values that expire at their own time (the end of their day's play window). */
+class Expiring<T> {
+  private readonly m = new Map<string, Held<T>>();
+
+  get size(): number {
+    return this.m.size;
   }
-  deadlines.set(key, { value: proposed, at: now });
+
+  get(key: string, now: number): T | undefined {
+    const hit = this.m.get(key);
+    if (hit && now < hit.expires) return hit.value;
+    if (hit) this.m.delete(key);
+    return undefined;
+  }
+
+  set(key: string, value: T, expires: number, now: number): void {
+    this.m.delete(key); // re-insert at the back
+    // Entries of one day expire in insertion order, so expired ones sit at the front: stop at the first live one.
+    for (const [k, v] of this.m) {
+      if (now < v.expires) break;
+      this.m.delete(k);
+    }
+    this.m.set(key, { value, expires });
+    while (this.m.size > MAX_LOCK_ENTRIES) {
+      const oldest = this.m.keys().next().value;
+      if (oldest === undefined) break;
+      this.m.delete(oldest);
+    }
+  }
+}
+
+const deadlines = new Expiring<number>();
+
+/**
+ * The first proposed deadline for (day, runId, q) wins until `expiresAt` (the close of that day's play window),
+ * so reopening a question - after a reload, a sleep, hours later - cannot reset its clock.
+ */
+export function firstDeadline(day: number, runId: string, q: number, proposed: number, expiresAt: number): number {
+  const key = `${day}:${runId}:${q}`;
+  const now = Date.now();
+  const hit = deadlines.get(key, now);
+  if (hit !== undefined) return hit;
+  deadlines.set(key, proposed, expiresAt, now);
   return proposed;
 }
 
-// ---- first receipt ---------------------------------------------------------
-
-const RECEIPT_TTL_MS = 2 * 3600_000;
-const receipts = new Map<string, { value: unknown; at: number }>();
+const receipts = new Expiring<unknown>();
 
 /**
- * The first result issued for (runId, q) is remembered for 2 h and returned for every later call, so a
- * question cannot be re-answered with a better guess. `make` runs synchronously (no await between the
+ * The first result issued for (day, runId, q) is remembered until `expiresAt` and returned for every later call,
+ * so a question cannot be re-answered with a better guess. `make` runs synchronously (no await between the
  * lookup and the store, so concurrent guesses cannot both win) and says whether its result locks:
  * "suggest" and "rejected" results do not.
  */
 export function firstReceipt<T>(
+  day: number,
   runId: string,
   q: number,
+  expiresAt: number,
   make: () => { value: T; lock: boolean },
 ): { value: T; replay: boolean } {
-  const key = `${runId}:${q}`;
+  const key = `${day}:${runId}:${q}`;
   const now = Date.now();
-  const hit = receipts.get(key);
-  if (hit && now - hit.at < RECEIPT_TTL_MS) return { value: hit.value as T, replay: true };
-  receipts.delete(key);
-  for (const [k, v] of receipts) {
-    if (now - v.at < RECEIPT_TTL_MS) break;
-    receipts.delete(k);
-  }
+  const hit = receipts.get(key, now);
+  if (hit !== undefined) return { value: hit as T, replay: true };
   const made = make();
-  if (made.lock) receipts.set(key, { value: made.value, at: now });
+  if (made.lock) receipts.set(key, made.value, expiresAt, now);
   return { value: made.value, replay: false };
+}
+
+// ---- per-key daily budget ------------------------------------------------------
+
+/** True while `key` has used fewer than `max` of its budget; reading does not use any. */
+export function budgetLeft(key: string, max: number): boolean {
+  const w = windows.get(key);
+  return !w || Date.now() - w.start >= w.windowMs || w.n < max;
+}
+
+/** Uses one unit of `key`'s budget (a fixed window of `windowMs` from the first use). */
+export function spendBudget(key: string, windowMs: number): void {
+  rateLimit(key, Number.MAX_SAFE_INTEGER, windowMs);
 }
 
 // ---- ip hashing ------------------------------------------------------------

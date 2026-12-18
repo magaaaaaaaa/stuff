@@ -1,5 +1,8 @@
 export type ApiResult<T> = { status: number; body: T | null };
 
+/** A client error that retrying the same request cannot fix (429 is the exception: it clears with time). */
+export const isPermanentError = (status: number): boolean => status >= 400 && status < 500 && status !== 429;
+
 /** POST JSON. Never throws: a network failure is status 0, an unreadable body is null. */
 export async function postJson<T>(path: string, payload: unknown): Promise<ApiResult<T>> {
   try {

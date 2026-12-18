@@ -2,13 +2,15 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { answers, finishedRuns } from "@/db/schema";
 import { LEVEL_POINTS } from "@/lib/scoring";
-import { badRequest, json, revealQuery } from "@/server/api";
+import { badRequest, clientIp, json, rateLimited, revealQuery } from "@/server/api";
+import { ipKey, rateLimit } from "@/server/counters";
 import { getDay } from "@/server/daycache";
 import { pickCounts } from "@/server/stats";
 
 const PAGE_SIZE = 100;
 
 export async function GET(req: Request): Promise<Response> {
+  if (!rateLimit(`reveal:ip:${ipKey(clientIp(req))}`, 60, 60_000)) return rateLimited();
   const q = revealQuery.safeParse(Object.fromEntries(new URL(req.url).searchParams));
   if (!q.success) return badRequest();
   const { day, deviceId, slot, level, page } = q.data;

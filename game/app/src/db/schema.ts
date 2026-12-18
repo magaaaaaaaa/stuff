@@ -90,6 +90,8 @@ export const finishedRuns = pgTable(
     total: integer("total").notNull(),
     perQ: integer("per_q").array().notNull(),
     answerIds: integer("answer_ids").array().notNull(),
+    /** False for runs past a client's daily cap: they get their score back but stay out of the chart and stats. */
+    counted: boolean("counted").notNull().default(true),
     createdAt: createdAt(),
   },
   (t) => [

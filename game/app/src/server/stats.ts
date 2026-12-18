@@ -15,7 +15,7 @@ const cache = new Map<number, Entry>();
 async function loadStats(day: number): Promise<DayStats> {
   const res = await getDb().execute(
     sql`select least(${BUCKETS - 1}, total / ${BUCKET_SIZE})::int as b, count(*)::int as c
-        from finished_runs where day = ${day} group by 1`,
+        from finished_runs where day = ${day} and counted group by 1`,
   );
   const buckets = Array<number>(BUCKETS).fill(0);
   let n = 0;

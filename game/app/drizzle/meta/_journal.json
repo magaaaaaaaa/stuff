@@ -15,6 +15,13 @@
       "when": 1797550171358,
       "tag": "0001_oval_northstar",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797587145268,
+      "tag": "0002_counted_finishes",
+      "breakpoints": true
     }
   ]
 }

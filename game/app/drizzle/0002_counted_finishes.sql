@@ -1,0 +1,1 @@
+ALTER TABLE "finished_runs" ADD COLUMN "counted" boolean DEFAULT true NOT NULL;

@@ -476,6 +476,123 @@ describe("rate limits", () => {
   });
 });
 
+describe("stale tokens and reloads (I2)", () => {
+  it("a final guess with a token from hours ago, same day, closes with a receipt (not 400)", async () => {
+    const p = newPlayer();
+    const o = await open(p, 0);
+    vi.setSystemTime(o.body.deadline + 3 * 3600_000);
+    const r = await guess(p, o.body.openToken, "Калифорния", { final: true });
+    expect(r.status).toBe(200);
+    expect(r.body.status).toBe("closed");
+    expect(typeof r.body.receipt).toBe("string");
+  });
+
+  it("a final guess after the day's window closed returns closed, not 400, and finish then says day_over", async () => {
+    vi.setSystemTime(Date.parse("2027-02-01T18:59:00Z"));
+    const p = newPlayer();
+    const o = await open(p, 0);
+    vi.setSystemTime(Date.parse("2027-02-01T19:31:00Z")); // 30 min window is over
+    const r = await guess(p, o.body.openToken, "Калифорния", { final: true });
+    expect(r.status).toBe(200);
+    expect(r.body.status).toBe("closed");
+    const receipts = Array(7).fill(r.body.receipt);
+    expect((await finish(p, receipts)).status).toBe(409);
+  });
+
+  it("reloading hours later does not grant a fresh 25 s for an already opened question", async () => {
+    const p = newPlayer();
+    const first = await open(p, 2);
+    vi.setSystemTime(T0 + 3 * 3600_000);
+    const again = await open(p, 2);
+    expect(again.body.deadline).toBe(first.body.deadline);
+    // the old deadline is long gone, so the question closes at 0 points
+    const r = await guess(p, again.body.openToken, "бета");
+    expect(r.body.status).toBe("closed");
+  });
+
+  it("the first answer stays locked after 3 h (the old 2 h lock expiry)", async () => {
+    const p = newPlayer();
+    const o = await open(p, 1);
+    const first = await guess(p, o.body.openToken, "альфа");
+    expect(first.body).toMatchObject({ status: "accepted", points: 10 });
+    vi.setSystemTime(T0 + 3 * 3600_000);
+    expect((await guess(p, o.body.openToken, "эпсилон")).body).toEqual(first.body);
+  });
+
+  it("the same run id on another day has its own deadline and lock", async () => {
+    const p = newPlayer(1);
+    const a = await open(p, 0);
+    const practice = await open({ ...p, day: 0 }, 0);
+    expect(practice.body.deadline).toBe(a.body.deadline); // both just opened at T0
+    vi.setSystemTime(T0 + 10_000);
+    expect((await open({ ...p, day: 0 }, 0)).body.deadline).toBe(a.body.deadline);
+    const g1 = await guess(p, a.body.openToken, "Гавайи");
+    const g0 = await guess({ ...p, day: 0 }, practice.body.openToken, "Калифорния");
+    expect(g1.body.points).toBe(100);
+    expect(g0.body.points).toBe(10);
+  });
+});
+
+describe("endpoint throttles and the counted-finish cap (I1)", () => {
+  const ipHeader = (ip: string) => ({ "content-type": "application/json", "x-forwarded-for": ip });
+
+  it("/open: the 121st request in a minute from one IP is 429", async () => {
+    const p = newPlayer();
+    const statuses: number[] = [];
+    for (let i = 0; i < 121; i++) statuses.push((await post(openPOST, { day: 1, runId: p.runId, deviceId: p.deviceId, q: 0 }, "8.8.1.1")).status);
+    expect(statuses.slice(0, 120).every((s) => s === 200)).toBe(true);
+    expect(statuses[120]).toBe(429);
+  });
+
+  it("/finish: the 21st request in a minute from one IP is 429", async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 21; i++) {
+      statuses.push((await post(finishPOST, { day: 1, runId: uuid(), deviceId: uuid(), receipts: ["x", "x", "x", "x", "x", "x", "x"] }, "8.8.1.2")).status);
+    }
+    expect(statuses.slice(0, 20).every((s) => s === 400)).toBe(true);
+    expect(statuses[20]).toBe(429);
+  });
+
+  it("/reveal: the 61st request in a minute from one IP is 429", async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 61; i++) {
+      const res = await revealGET(new Request(`http://x/api/reveal?day=1&deviceId=${uuid()}&slot=0`, { headers: ipHeader("8.8.1.3") }));
+      statuses.push(res.status);
+    }
+    expect(statuses.slice(0, 60).every((s) => s === 403)).toBe(true);
+    expect(statuses[60]).toBe(429);
+  });
+
+  it("past 50 counted finishes per IP per day the finish succeeds with a score but is not counted", async () => {
+    invalidateStats(1);
+    const before = (await db.select().from(finishedRuns).where(and(eq(finishedRuns.day, 1), eq(finishedRuns.counted, true)))).length;
+    let capped: Awaited<ReturnType<typeof finish>> | undefined;
+    let last: Player | undefined;
+    for (let i = 0; i < 51; i++) {
+      const p = newPlayer();
+      const receipts = await playAll(p);
+      // finish from a fixed IP, pausing the per-minute /finish limit by moving the clock one minute per run
+      vi.setSystemTime(T0 + (i + 1) * 61_000);
+      const res = await post(finishPOST, { day: 1, runId: p.runId, deviceId: p.deviceId, receipts }, "8.8.2.2").then(j);
+      expect(res.status).toBe(200);
+      if (i < 50) expect(res.body.counted).toBe(true);
+      else {
+        capped = res;
+        last = p;
+      }
+    }
+    expect(capped!.body.counted).toBe(false);
+    expect(capped!.body.total).toBeGreaterThan(0);
+    expect(capped!.body.perQ).toHaveLength(7);
+    expect(capped!.body.stats.n).toBe(before + 50); // the 51st is not in the chart
+    // the capped player still gets the reveal
+    expect((await reveal(last!, 0)).status).toBe(200);
+    // and their answers are not in the pick counts
+    const rows = await db.select().from(finishedRuns).where(and(eq(finishedRuns.day, 1), eq(finishedRuns.deviceId, last!.deviceId)));
+    expect(rows[0].counted).toBe(false);
+  });
+});
+
 describe("validation and secrecy", () => {
   it("open and rejected responses never contain answers or canonicals", async () => {
     const p = newPlayer();
@@ -499,7 +616,7 @@ describe("validation and secrecy", () => {
     expect((await post(openPOST, { day: 1, runId: uuid(), deviceId: uuid(), q: 7 })).status).toBe(400);
   });
 
-  it("guess: 403 on device mismatch, 400 on a bad token, 400 on a stale token", async () => {
+  it("guess: 403 on device mismatch, 400 on a bad or wrong-kind token", async () => {
     const p = newPlayer();
     const o = await open(p, 0);
     const mismatch = await post(guessPOST, { openToken: o.body.openToken, deviceId: uuid(), text: "x", allowCorrection: true }).then(j);
@@ -509,9 +626,6 @@ describe("validation and secrecy", () => {
     const receipt = (await play(newPlayer(), 1, "бета")).body.receipt;
     const wrongKind = await post(guessPOST, { openToken: receipt, deviceId: p.deviceId, text: "x", allowCorrection: true }).then(j);
     expect(wrongKind.status).toBe(400);
-    vi.setSystemTime(o.body.deadline + 3 * 3600_000);
-    const stale = await post(guessPOST, { openToken: o.body.openToken, deviceId: p.deviceId, text: "x", allowCorrection: true }).then(j);
-    expect(stale.status).toBe(400);
   });
 
   it("an unscheduled day is a 404, not a 500", async () => {

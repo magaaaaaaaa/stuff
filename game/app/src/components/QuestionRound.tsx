@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { brand } from "@/brand/brand";
-import { fetchDay, postJson } from "@/client/api";
+import { fetchDay, isPermanentError, postJson } from "@/client/api";
 import { getDeviceId } from "@/client/device";
 import { chooseRun, clearRun, freshRun, saveRun, type FinishResponse, type RunState } from "@/client/runState";
 import { useSettings } from "@/client/useSettings";
@@ -193,8 +193,11 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
         if (opts.final) {
           // The timeout send must get through: keep retrying with backoff while the slot is active (the server
           // locks the first receipt and replays it, so repeats are safe) and offer a manual retry meanwhile.
+          // A 4xx other than 429 will not change by itself (a dead day answers `closed`, not an error), so stop
+          // the automatic retries there and leave only the manual button.
           finalTries.current += 1;
-          if (finalTries.current >= 2) setFinalFailed(true);
+          if (finalTries.current >= 2 || isPermanentError(res.status)) setFinalFailed(true);
+          if (isPermanentError(res.status)) return;
           const delay = Math.min(1000 * finalTries.current, 5000);
           finalTimer.current = setTimeout(() => submitRef.current({ final: true }), delay);
         }

@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { setDb, type Db } from "@/db/client";
 import { pickCounts } from "@/db/schema";
 import { makeTestDb } from "@/db/testdb";
-import { firstDeadline, firstReceipt, flushCounters, incPick, ipKey, rateLimit, startFlusher } from "./counters";
+import { budgetLeft, firstDeadline, firstReceipt, flushCounters, incPick, ipKey, MAX_LOCK_ENTRIES, rateLimit, spendBudget, startFlusher } from "./counters";
 
 process.env.IP_SALT = "salt";
 let db: Db;
@@ -80,17 +80,34 @@ describe("rateLimit", () => {
   });
 });
 
+const FAR = Number.MAX_SAFE_INTEGER;
+
 describe("firstDeadline", () => {
   it("keeps the first value", () => {
-    expect(firstDeadline("run", 2, 1000)).toBe(1000);
-    expect(firstDeadline("run", 2, 9999)).toBe(1000);
-    expect(firstDeadline("run", 3, 5)).toBe(5);
+    expect(firstDeadline(1, "run", 2, 1000, FAR)).toBe(1000);
+    expect(firstDeadline(1, "run", 2, 9999, FAR)).toBe(1000);
+    expect(firstDeadline(1, "run", 3, 5, FAR)).toBe(5);
   });
-  it("expires after 2 h", () => {
-    vi.useFakeTimers();
-    expect(firstDeadline("r2", 0, 1)).toBe(1);
-    vi.advanceTimersByTime(2 * 3600_000 + 1);
-    expect(firstDeadline("r2", 0, 2)).toBe(2);
+  it("is keyed by day as well as run and question", () => {
+    expect(firstDeadline(1, "dk", 0, 10, FAR)).toBe(10);
+    expect(firstDeadline(2, "dk", 0, 20, FAR)).toBe(20);
+    expect(firstDeadline(1, "dk", 0, 30, FAR)).toBe(10);
+  });
+  it("is kept past 2 h and expires only when the day's window closes (R-I2)", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(0);
+    expect(firstDeadline(1, "r2", 0, 1, 10 * 3600_000)).toBe(1);
+    vi.setSystemTime(9 * 3600_000);
+    expect(firstDeadline(1, "r2", 0, 2, 10 * 3600_000)).toBe(1);
+    vi.setSystemTime(10 * 3600_000 + 1);
+    expect(firstDeadline(1, "r2", 0, 3, 20 * 3600_000)).toBe(3);
+  });
+  it("never holds more than MAX_LOCK_ENTRIES (a flood of fresh run ids is bounded)", () => {
+    const t0 = Date.now();
+    for (let i = 0; i < MAX_LOCK_ENTRIES + 50; i++) firstDeadline(9, `flood${i}`, 0, i, t0 + 3600_000);
+    // The oldest entries were dropped, the newest are still held.
+    expect(firstDeadline(9, "flood0", 0, 777, t0 + 3600_000)).toBe(777);
+    expect(firstDeadline(9, `flood${MAX_LOCK_ENTRIES + 49}`, 0, 888, t0 + 3600_000)).toBe(MAX_LOCK_ENTRIES + 49);
   });
 });
 
@@ -129,9 +146,9 @@ describe("pruning cost", () => {
   }
 
   it("firstDeadline inserts with >10k live entries visit only a handful of entries", () => {
-    for (let i = 0; i < 10_500; i++) firstDeadline(`big${i}`, 0, i);
+    for (let i = 0; i < 10_500; i++) firstDeadline(1, `big${i}`, 0, i, FAR);
     const visited = countVisited(() => {
-      for (let i = 0; i < 50; i++) firstDeadline(`more${i}`, 0, i);
+      for (let i = 0; i < 50; i++) firstDeadline(1, `more${i}`, 0, i, FAR);
     });
     expect(visited).toBeLessThan(200); // ~1-2 per insert, vs 50 * 10k for a full scan
   });
@@ -145,27 +162,51 @@ describe("pruning cost", () => {
   });
 
   it("expired deadlines are evicted from the front and still treated as absent", () => {
-    vi.useFakeTimers();
-    firstDeadline("old", 0, 1);
-    vi.advanceTimersByTime(2 * 3600_000 + 1);
-    expect(firstDeadline("old", 0, 7)).toBe(7);
-    expect(firstDeadline("old", 0, 8)).toBe(7);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(0);
+    firstDeadline(1, "old", 0, 1, 1000);
+    vi.setSystemTime(1001);
+    expect(firstDeadline(1, "old", 0, 7, 5000)).toBe(7);
+    expect(firstDeadline(1, "old", 0, 8, 5000)).toBe(7);
   });
 });
 
 describe("firstReceipt", () => {
-  it("returns the first locked value for 2 h, then lets a new one in", () => {
+  it("returns the first locked value until the window closes, then lets a new one in", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(0);
-    expect(firstReceipt("fr-run", 0, () => ({ value: "a", lock: true }))).toEqual({ value: "a", replay: false });
-    expect(firstReceipt("fr-run", 0, () => ({ value: "b", lock: true }))).toEqual({ value: "a", replay: true });
-    expect(firstReceipt("fr-run", 1, () => ({ value: "c", lock: true })).value).toBe("c");
-    vi.setSystemTime(2 * 3600_000 + 1);
-    expect(firstReceipt("fr-run", 0, () => ({ value: "d", lock: true }))).toEqual({ value: "d", replay: false });
+    const end = 10 * 3600_000;
+    expect(firstReceipt(1, "fr-run", 0, end, () => ({ value: "a", lock: true }))).toEqual({ value: "a", replay: false });
+    expect(firstReceipt(1, "fr-run", 0, end, () => ({ value: "b", lock: true }))).toEqual({ value: "a", replay: true });
+    expect(firstReceipt(1, "fr-run", 1, end, () => ({ value: "c", lock: true })).value).toBe("c");
+    vi.setSystemTime(3 * 3600_000); // past the old 2 h TTL: still locked
+    expect(firstReceipt(1, "fr-run", 0, end, () => ({ value: "x", lock: true }))).toEqual({ value: "a", replay: true });
+    vi.setSystemTime(end + 1);
+    expect(firstReceipt(1, "fr-run", 0, end * 2, () => ({ value: "d", lock: true }))).toEqual({ value: "d", replay: false });
+  });
+
+  it("is keyed by day", () => {
+    expect(firstReceipt(1, "fr-day", 0, FAR, () => ({ value: "a", lock: true })).value).toBe("a");
+    expect(firstReceipt(2, "fr-day", 0, FAR, () => ({ value: "b", lock: true })).value).toBe("b");
   });
 
   it("does not remember unlocked results", () => {
-    expect(firstReceipt("fr-run2", 0, () => ({ value: "x", lock: false })).replay).toBe(false);
-    expect(firstReceipt("fr-run2", 0, () => ({ value: "y", lock: true }))).toEqual({ value: "y", replay: false });
+    expect(firstReceipt(1, "fr-run2", 0, FAR, () => ({ value: "x", lock: false })).replay).toBe(false);
+    expect(firstReceipt(1, "fr-run2", 0, FAR, () => ({ value: "y", lock: true }))).toEqual({ value: "y", replay: false });
+  });
+});
+
+describe("daily budget", () => {
+  it("reading does not spend; spending to the cap closes it; it reopens after the window", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(0);
+    expect(budgetLeft("b1", 2)).toBe(true);
+    expect(budgetLeft("b1", 2)).toBe(true);
+    spendBudget("b1", 1000);
+    expect(budgetLeft("b1", 2)).toBe(true);
+    spendBudget("b1", 1000);
+    expect(budgetLeft("b1", 2)).toBe(false);
+    vi.setSystemTime(1001);
+    expect(budgetLeft("b1", 2)).toBe(true);
   });
 });

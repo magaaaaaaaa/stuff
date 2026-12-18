@@ -65,6 +65,12 @@ export function dayIsOpen(day: number, nowMs = Date.now()): boolean {
   return day === today - 1 && nowMs < dayResetAt(day, launchDate()).getTime() + WINDOW_AFTER_RESET_MS;
 }
 
+/** When day `day` stops accepting plays: reset + 30 min. Practice (day 0) never closes; its locks are kept 24 h. */
+export function windowClosesAt(day: number, nowMs = Date.now()): number {
+  if (day === 0) return nowMs + 24 * 3600_000;
+  return dayResetAt(day, launchDate()).getTime() + WINDOW_AFTER_RESET_MS;
+}
+
 const uuid = z.string().uuid();
 const day = z.number().int().min(0).max(1_000_000);
 const slot = z.number().int().min(0).max(6);
