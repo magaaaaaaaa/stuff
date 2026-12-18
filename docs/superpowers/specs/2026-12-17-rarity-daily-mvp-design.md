@@ -71,7 +71,7 @@ Why C: it keeps runtime simple and fast, keeps hosting portable for the Russian 
 
    | Level | Points | Rule of thumb |
    |---|---|---|
-   | Obvious («Очевидно») | 10 | The 3–12 answers almost everyone gives |
+   | Obvious («Очевидно») | 10 | The answers almost everyone gives (3–12 for a closed list; up to ~20% of an open set such as words) |
    | Solid («Крепко») | 30 | Mainstream, a few dozen |
    | Rare («Редко») | 60 | Genuinely uncommon |
    | Deep cut («Глубоко») | 85 | The long tail and the default for everything else listed |
@@ -132,7 +132,7 @@ Question types (a daily set mixes at least four, with at most two of one type):
 **Rarity calibration** is for "a well-read Russian-speaking adult".
 - For named things, **Russian Wikipedia page views** (or the size of the article in Russian) are the main familiarity signal, plus AI judgement, plus the editor.
 - For example, among US states Калифорния, Техас and Нью-Йорк are Obvious, Делавэр is Rare and Северная Дакота a Deep cut. The gem is whatever the editor finds most fun.
-- Levels are assigned **by exception**: the editor picks the handful of Obvious, the few dozen Solid, and a Rare band, and everything else listed defaults to Deep cut.
+- Levels are assigned **by exception**: the editor picks the handful of Obvious (a larger band for open sets such as words), the few dozen Solid, and a Rare band, and everything else listed defaults to Deep cut.
 
 ### 5.6 Content pipeline and editor tool
 

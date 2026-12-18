@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from pathlib import Path
 
 from jsonschema import Draft7Validator
@@ -80,8 +81,10 @@ def quality_warnings(doc: dict) -> list[str]:
         unlevelled = sum(1 for a in answers if "level" not in a)
         if gems != 1:
             warnings.append(f"question {n}: expected exactly one gem, found {gems}")
-        if not 3 <= obvious <= 12:
-            warnings.append(f"question {n}: {obvious} obvious answers (expected 3-12)")
+        # Closed lists keep 3-12; an open set (words, everyday things) may call up to ~20% of the list obvious.
+        obvious_max = max(12, math.ceil(0.2 * len(answers)))
+        if not 3 <= obvious <= obvious_max:
+            warnings.append(f"question {n}: {obvious} obvious answers (expected 3-{obvious_max})")
         if unlevelled:
             warnings.append(f"question {n}: {unlevelled} answers have no level (they count as deep)")
     return warnings

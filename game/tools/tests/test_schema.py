@@ -90,3 +90,26 @@ def test_quality_warnings():
     w = quality_warnings(doc(bad))
     assert len(w) == 3
     assert any("gem" in x for x in w) and any("obvious" in x for x in w) and any("no level" in x for x in w)
+
+
+def _obvious_warnings(n_obvious, n_total):
+    from draft_schema import quality_warnings
+
+    answers = [{"text": f"o{i}", "level": "obvious"} for i in range(n_obvious)]
+    answers += [{"text": f"d{i}", "level": "deep"} for i in range(n_total - n_obvious - 1)]
+    answers.append({"text": "g", "level": "gem", "note": "n"})
+    return [x for x in quality_warnings(doc(answers)) if "obvious" in x]
+
+
+def test_obvious_band_closed_list_keeps_12():
+    assert _obvious_warnings(12, 50) == []
+    assert _obvious_warnings(13, 50) == ["question 1: 13 obvious answers (expected 3-12)"]
+
+
+def test_obvious_band_scales_for_open_sets():
+    assert _obvious_warnings(40, 200) == []
+    assert _obvious_warnings(41, 200) == ["question 1: 41 obvious answers (expected 3-40)"]
+
+
+def test_obvious_band_too_few():
+    assert _obvious_warnings(2, 50) == ["question 1: 2 obvious answers (expected 3-12)"]
