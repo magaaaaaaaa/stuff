@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cueNotes, createSound } from "./sound";
+import { cueNotes, createSound, noteGain } from "./sound";
 import { parseSettings } from "./settings";
 
 describe("cueNotes", () => {
@@ -48,4 +48,12 @@ describe("createSound", () => {
 describe("sound setting", () => {
   it("defaults to on", () => expect(parseSettings(null).sound).toBe(true));
   it("reads a stored false", () => expect(parseSettings('{"sound":false}').sound).toBe(false));
+});
+
+describe("noteGain", () => {
+  it("keeps a cue's summed gain within 0.15", () => {
+    for (const c of ["submit", "rung", "tick", "gem", "miss"] as const) {
+      expect(noteGain(c) * cueNotes(c).length).toBeLessThanOrEqual(0.15);
+    }
+  });
 });

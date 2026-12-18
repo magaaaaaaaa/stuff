@@ -29,6 +29,8 @@ export function ScoredReveal({ result, animate, announce = false, onDone, onRung
   const [done, setDone] = useState(instant);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const doneRef = useRef(instant);
+  const instantFired = useRef(false);
+  const sectionRef = useRef<HTMLElement>(null);
   const [said, setSaid] = useState(false);
   const cb = useRef({ onDone, onRung });
   useEffect(() => {
@@ -52,7 +54,10 @@ export function ScoredReveal({ result, animate, announce = false, onDone, onRung
       // The live region starts empty and is filled here, so the instant result is announced once.
       // Deferred a tick so the update is not synchronous in the effect body.
       const t = announce ? setTimeout(() => setSaid(true), 0) : undefined;
-      cb.current.onDone?.(); // an instant reveal still ends once, so the final cue can play
+      if (!instantFired.current) {
+        instantFired.current = true;
+        cb.current.onDone?.();
+      } // an instant reveal still ends once, so the final cue can play
       return () => clearTimeout(t);
     }
     steps.forEach((at, k) => {
@@ -79,6 +84,7 @@ export function ScoredReveal({ result, animate, announce = false, onDone, onRung
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest?.("a, input, textarea, select")) return;
+      if (t && t !== document.body && !sectionRef.current?.contains(t)) return;
       e.preventDefault();
       finish(steps.length);
     };
@@ -92,6 +98,7 @@ export function ScoredReveal({ result, animate, announce = false, onDone, onRung
 
   return (
     <section
+      ref={sectionRef}
       className="scored"
       data-level={level ?? "miss"}
       data-done={done ? "1" : "0"}

@@ -24,7 +24,12 @@ export function cueNotes(cue: Cue, i = 0): Note[] {
   }
 }
 
-type Sound = { play(cue: Cue, i?: number): void; unlock(): void };
+/** Peak gain per note: overlapping notes of one cue sum to at most GAIN. */
+export function noteGain(cue: Cue): number {
+  return GAIN / cueNotes(cue).length;
+}
+
+type Sound = { play(cue: Cue, i?: number): void; unlock(): void; close(): void };
 
 function defaultCtx(): AudioContext | null {
   const w = typeof window === "undefined" ? undefined : (window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext });
@@ -44,6 +49,14 @@ export function createSound(getCtx: () => AudioContext | null = defaultCtx): Sou
         ctx = null;
       }
     },
+    close() {
+      try {
+        void ctx?.close().catch(() => {});
+      } catch {
+        // silent
+      }
+      ctx = null;
+    },
     play(cue, i = 0) {
       try {
         if (!ctx) return;
@@ -56,7 +69,7 @@ export function createSound(getCtx: () => AudioContext | null = defaultCtx): Sou
           osc.type = "sine";
           osc.frequency.value = n.freq;
           gain.gain.setValueAtTime(0.0001, start);
-          gain.gain.exponentialRampToValueAtTime(GAIN, start + 0.01);
+          gain.gain.exponentialRampToValueAtTime(noteGain(cue), start + 0.01);
           gain.gain.exponentialRampToValueAtTime(0.0001, end);
           osc.connect(gain);
           gain.connect(ctx.destination);

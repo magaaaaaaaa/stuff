@@ -88,6 +88,14 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
     };
   }, [unlockSound]);
 
+  useEffect(
+    () => () => {
+      sound.current?.close();
+      sound.current = null;
+    },
+    [],
+  );
+
   const setRun = useCallback((next: RunState | null) => {
     runRef.current = next;
     if (next) saveRun(next);
@@ -415,6 +423,7 @@ export function QuestionRound({ practice = false }: { practice?: boolean }) {
           onClick={() => {
             unlockSound();
             updateSettings({ sound: !settings.sound });
+            if (editable) inputRef.current?.focus();
           }}
         >
           {settings.sound ? "🔊" : "🔇"}
