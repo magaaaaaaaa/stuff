@@ -57,7 +57,7 @@ def test_builds_pack_in_order(tmp_path, capsys):
 def test_resumes_and_skips_existing(tmp_path):
     out = tmp_path / "out"
     (out / "drafts").mkdir(parents=True)
-    existing = {"idea": "Бета", "ideaType": "filter", "version": 1, "questions": [{"text": "Бета", "type": "filter", "answers": [{"text": "Старый", "level": "gem", "note": "n"}]}]}
+    existing = {"idea": "Бета", "ideaType": "filter", "expandVer": __import__("draft").EXPAND_VERSION, "version": 1, "questions": [{"text": "Бета", "type": "filter", "answers": [{"text": "Старый", "level": "gem", "note": "n"}]}]}
     (out / "drafts" / "002.json").write_text(json.dumps(existing, ensure_ascii=False), encoding="utf-8")
     route = respx.post(URL).mock(side_effect=doc_for)
     assert pack.main([tsv(tmp_path, IDEAS), str(out), "--expand", "0"]) == 0
@@ -204,3 +204,22 @@ def test_changed_expand_column_redrafts_on_resume(tmp_path):
     assert route.call_count == 3  # redrafted with one expansion turn
     pack.main([tsv(tmp_path, "filter\tАльфа\n"), str(out), "--expand", "0"])
     assert route.call_count == 4  # column removed: redrafted again
+
+
+@respx.mock
+def test_unstamped_or_old_version_draft_is_redrafted_and_stamp_stripped(tmp_path):
+    import draft
+    out = tmp_path / "out"
+    route = respx.post(URL).mock(side_effect=counting)
+    pack.main([tsv(tmp_path, "filter\tАльфа\n"), str(out), "--expand", "0"])
+    f = out / "drafts" / "001.json"
+    d = json.loads(f.read_text(encoding="utf-8"))
+    assert d["expandVer"] == draft.EXPAND_VERSION
+    assert set(json.loads((out / "pack.json").read_text(encoding="utf-8"))) == {"version", "questions"}
+    for mutate in (lambda d: d.pop("expandVer"), lambda d: d.update(expandVer=d["expandVer"] - 1)):
+        mutate(d)
+        f.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        before = route.call_count
+        pack.main([tsv(tmp_path, "filter\tАльфа\n"), str(out), "--expand", "0"])
+        assert route.call_count == before + 1
+        d = json.loads(f.read_text(encoding="utf-8"))

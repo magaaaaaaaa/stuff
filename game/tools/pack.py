@@ -48,9 +48,9 @@ def load_existing(path: Path, qtype: str, idea: str, expand: int | None = None) 
     """A previous draft for exactly this idea, or None (missing, unreadable, invalid or from another idea)."""
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-        if doc.get("idea") != idea or doc.get("ideaType") != qtype or doc.get("expand") != expand:
+        if doc.get("idea") != idea or doc.get("ideaType") != qtype or doc.get("expand") != expand or doc.get("expandVer") != draft.EXPAND_VERSION:
             return None
-        body = {k: v for k, v in doc.items() if k not in ("idea", "ideaType", "expand")}
+        body = {k: v for k, v in doc.items() if k not in ("idea", "ideaType", "expand", "expandVer")}
         return body if not validate(body) else None
     except (OSError, ValueError, AttributeError):
         return None
@@ -119,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as e:
             return str(e)
         tmp = files[i].with_suffix(".tmp")
-        doc = {**doc, "idea": idea, "ideaType": qtype}  # stripped again when the pack is merged
+        doc = {**doc, "idea": idea, "ideaType": qtype, "expandVer": draft.EXPAND_VERSION}  # stripped again when the pack is merged
         if override is not None:
             doc["expand"] = override
         tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

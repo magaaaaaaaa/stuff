@@ -41,7 +41,8 @@ def more(n, prefix="Новый", **first):
 
 
 def verify_reply(*invalid):
-    return reply({"invalid": [{"text": t, "reason": "не подходит"} for t in invalid]})
+    """Items are a text, or an (index, text) pair."""
+    return reply({"invalid": [({"index": i[0], "text": i[1]} if isinstance(i, tuple) else {"text": i}) | {"reason": "не подходит"} for i in invalid]})
 
 
 def is_verify(request):
@@ -237,11 +238,11 @@ def test_empty_expansion_turn_stops(tmp_path):
 def test_verify_drops_invalid_answers(tmp_path, capsys):
     route = respx.post(URL).mock(side_effect=scripted(
         [reply(BASE), reply(more(10, "А"))],
-        [verify_reply("А 1", "а 2", "Нет такого"), ],  # case-insensitive match; unknown text ignored
+        [verify_reply((2, "что-то другое"), "а 3")],  # index wins over text; text matches case-insensitively
     ))
     code, doc = run(tmp_path, "--expand", "1")
     assert code == 0
-    assert texts_of(doc) == texts_of(BASE) + [f"А {i}" for i in (0, 3, 4, 5, 6, 7, 8, 9)]
+    assert texts_of(doc) == texts_of(BASE) + [f"А {i}" for i in (0, 2, 4, 5, 6, 7, 8, 9)]
     assert "expansion 1: +10, verify dropped 2 → +8" in capsys.readouterr().err
     assert validate(doc) == []
 
@@ -255,12 +256,12 @@ def test_verify_request_is_fresh_and_sees_only_new_answers(tmp_path):
     body = json.loads(verify[0].content)
     assert [c["role"] for c in body["contents"]] == ["user"]
     text = body["contents"][0]["parts"][0]["text"]
-    assert IDEA in text and all(f"Н {i}" in text for i in range(6))
+    assert IDEA in text and all(f"{i + 1}. Н {i}" in text for i in range(6))
     assert "Зебра" not in text and "Окапи" not in text
     assert route.calls[2].request.url == route.calls[1].request.url  # same model endpoint
     schema = body["generationConfig"]["responseSchema"]
     assert set(schema["properties"]) == {"invalid"}
-    assert set(schema["properties"]["invalid"]["items"]["properties"]) == {"text", "reason"}
+    assert set(schema["properties"]["invalid"]["items"]["properties"]) == {"index", "text", "reason"}
 
 
 @respx.mock
@@ -330,3 +331,43 @@ def test_expansion_schema_allows_empty_answers(tmp_path):
     turn = json.loads(route.calls[1].request.content)["generationConfig"]["responseSchema"]
     assert first["properties"]["questions"]["items"]["properties"]["answers"]["minItems"] == 1
     assert "minItems" not in turn["properties"]["questions"]["items"]["properties"]["answers"]
+
+
+@respx.mock
+def test_verify_naming_unknown_answer_fails_the_turn(tmp_path, capsys):
+    route = respx.post(URL).mock(side_effect=scripted([reply(BASE), reply(more(10, "А")), reply(more(10, "Б"))],
+                                                      [verify_reply((99, "Совсем другое"))]))
+    code, doc = run(tmp_path, "--expand", "3")
+    assert code == 0 and texts_of(doc) == texts_of(BASE) and route.call_count == 3
+    assert "verify failed" in capsys.readouterr().err
+
+
+@respx.mock
+def test_aliases_of_new_answers_are_stripped(tmp_path):
+    new = doc_of([ans("Новый %d" % i, aliases=["Псевдоним %d" % i]) for i in range(6)])
+    respx.post(URL).mock(side_effect=scripted([reply(BASE), reply(new)]))
+    code, doc = run(tmp_path, "--expand", "1")
+    added = doc["questions"][0]["answers"][6:]
+    assert len(added) == 6 and all("aliases" not in a for a in added)
+    assert any("aliases" in a for a in doc["questions"][0]["answers"][:6])  # base untouched
+
+
+@respx.mock
+def test_verify_uses_temperature_zero_and_expansion_does_not(tmp_path):
+    route = respx.post(URL).mock(side_effect=scripted([reply(BASE), reply(more(6, "Н"))]))
+    run(tmp_path, "--expand", "1")
+    temps = {is_verify(c.request): json.loads(c.request.content)["generationConfig"]["temperature"] for c in route.calls}
+    assert temps[True] == 0 and temps[False] == 0.7
+
+
+@respx.mock
+def test_cap_and_rejected_not_replayed(tmp_path):
+    route = respx.post(URL).mock(side_effect=scripted(
+        [reply(BASE), reply(more(100, "А")), reply(more(0))],
+        [verify_reply((1, "А 0"))]))
+    code, doc = run(tmp_path, "--expand", "2")
+    assert len(texts_of(doc)) == 6 + 79  # 80 proposed (capped), one rejected
+    last = json.loads(route.calls[-1].request.content)
+    assert [c["role"] for c in last["contents"]] == ["user", "model", "user"]  # turn 1's reply is not replayed
+    prompt = last["contents"][-1]["parts"][0]["text"]
+    assert "отклонены" in prompt and "А 0" in prompt.split("отклонены")[1]
