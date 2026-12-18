@@ -114,7 +114,7 @@ test("share falls back to a selectable text box when share and clipboard both fa
   await playRound(page);
   await page.getByRole("button", { name: brand.t.share }).click();
   const box = page.getByLabel(brand.t.shareBoxLabel);
-  await expect(box).toHaveValue(new RegExp(`^${brand.name} #1\\n\\d+\\n\\n`));
+  await expect(box).toHaveValue(new RegExp(`^${brand.name} №1: \\d+/700\\n`));
 });
 
 test("a rejected guess shows the message and the clock keeps running", async ({ page }) => {
