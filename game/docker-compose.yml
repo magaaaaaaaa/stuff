@@ -1,6 +1,7 @@
 # Production-style stack: app (3000) + sidecar (internal only) + Postgres 17 with a volume.
 # Usage: cp .env.example .env  (edit the secrets)  then  docker compose up --build -d
-# Put a reverse proxy in front of `app` (see deploy/Caddyfile); do not expose it to the internet directly.
+# `proxy` (Caddy, deploy/Caddyfile) is the only public entry: it overwrites X-Forwarded-For and caps request bodies.
+# The app port is not published, so nobody can bypass the proxy and spoof X-Forwarded-For.
 services:
   app:
     build:
@@ -19,8 +20,23 @@ services:
       IP_SALT: ${IP_SALT:?set IP_SALT in .env}
       EDITOR_PASSWORD: ${EDITOR_PASSWORD:?set EDITOR_PASSWORD in .env}
       SIDECAR_URL: http://sidecar:8001
+    expose:
+      - "3000"
+
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
     ports:
-      - "${APP_PORT:-3000}:3000"
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
 
   sidecar:
     build: ./sidecar
@@ -45,3 +61,5 @@ services:
 
 volumes:
   dbdata:
+  caddy_data:
+  caddy_config:

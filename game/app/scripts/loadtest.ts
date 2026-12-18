@@ -35,6 +35,7 @@ const ABUSIVE_SHARE = 0.05;
 const ABUSIVE_DEVICES = 2;
 const P95_LIMIT_MS = 200;
 const CONNECTIONS = 64;
+const BIG_SHARE = 0.75;
 
 type Run = { deviceId: string; runId: string; ip: string; tokens: string[] };
 
@@ -80,18 +81,22 @@ async function main(): Promise<number> {
   });
   const abusive = runs.slice(0, ABUSIVE_DEVICES);
 
-  // Typed texts: 50% a real key, 25% a one-letter typo of one, 25% garbage.
-  const pickText = (q: number): string => {
+  // The server locks the first accepted result per (run, q) and replays it without calling match(). To keep
+  // match() on the hot path: 75% of the traffic goes to the 4,500-key question (slot 0), an exact key is only
+  // sent to a slot this client has not seen locked, and everything else is a typo or garbage (neither locks).
+  const locked = new Set<string>(); // "run:q" slots this client has seen accepted (or closed)
+  const pickText = (q: number, slotLocked: boolean): string => {
     const keys = questions[q].answers.flatMap((a) => a.keys);
     const k = keys[Math.floor(r() * keys.length)];
     const x = r();
-    if (x < 0.5) return k;
-    if (x < 0.75) return k.slice(0, -1) + "ъ";
+    if (x < 0.02 && !slotLocked) return k;
+    if (x < 0.5) return k.slice(0, -1) + "ъ";
     return "xq" + Math.floor(r() * 1e9).toString(36);
   };
+  const pickQ = (): number => (r() < BIG_SHARE ? 0 : 1 + Math.floor(r() * 6));
 
-  type Ctx = { abusive?: boolean };
-  const tally = { ok: 0, abusive429: 0, abusiveOther: 0, legitBad: [] as number[] };
+  type Ctx = { abusive?: boolean; big?: boolean; replay?: boolean; slot?: string };
+  const tally = { ok: 0, abusive429: 0, abusiveOther: 0, legitBad: [] as number[], matched: 0, matchedBig: 0 };
   const okLatency: number[] = [];
   const allLatency: number[] = [];
 
@@ -108,21 +113,39 @@ async function main(): Promise<number> {
         setupRequest: (req: autocannon.Request, context: object) => {
           const isAbusive = r() < ABUSIVE_SHARE;
           const run = isAbusive ? abusive[Math.floor(r() * abusive.length)] : runs[ABUSIVE_DEVICES + Math.floor(r() * (RUNS - ABUSIVE_DEVICES))];
-          const q = Math.floor(r() * 7);
-          (context as Ctx).abusive = isAbusive;
+          const q = pickQ();
+          const slot = `${run.runId}:${q}`;
+          const c = context as Ctx;
+          c.abusive = isAbusive;
+          c.big = q === 0;
+          c.slot = slot;
+          c.replay = locked.has(slot);
           req.headers = { "content-type": "application/json", "x-forwarded-for": run.ip };
           req.body = JSON.stringify({
             openToken: run.tokens[q],
             deviceId: run.deviceId,
-            text: pickText(q),
+            text: pickText(q, locked.has(slot)),
             allowCorrection: true,
           });
           return req;
         },
-        onResponse: (status: number, _body: string, context: object) => {
-          const isAbusive = (context as Ctx).abusive;
-          if (status >= 200 && status < 300) tally.ok++;
-          else if (isAbusive && status === 429) tally.abusive429++;
+        onResponse: (status: number, body: string, context: object) => {
+          const c = context as Ctx;
+          const isAbusive = c.abusive;
+          if (status >= 200 && status < 300) {
+            tally.ok++;
+            // A 2xx that was not a replay of an already locked slot ran match() on that question's index.
+            if (!c.replay) {
+              tally.matched++;
+              if (c.big) tally.matchedBig++;
+            }
+            try {
+              const st = JSON.parse(String(body)).status;
+              if (st === "accepted" || st === "closed") locked.add(c.slot!);
+            } catch {
+              /* not JSON: ignore */
+            }
+          } else if (isAbusive && status === 429) tally.abusive429++;
           else if (isAbusive) tally.abusiveOther++;
           else tally.legitBad.push(status);
         },
@@ -144,6 +167,7 @@ async function main(): Promise<number> {
   const p = (s: number[]) => `p50 ${percentile(s, 50).toFixed(1)} ms, p95 ${percentile(s, 95).toFixed(1)} ms, p99 ${percentile(s, 99).toFixed(1)} ms`;
   const total = tally.ok + tally.abusive429 + tally.abusiveOther + tally.legitBad.length;
   console.log(`requests: ${total} (${(total / DURATION_S).toFixed(0)} req/s avg; autocannon mean ${result.requests.average} req/s)`);
+  console.log(`share of requests that ran match(): ${((100 * tally.matched) / total).toFixed(1)}% (${tally.matched}); on the ${keyCount}-key question: ${((100 * tally.matchedBig) / total).toFixed(1)}% (${tally.matchedBig}). Client-derived: 2xx not sent to a slot already seen locked; the rest are replays or rate-limited`);
   console.log(`2xx: ${tally.ok}; expected 429 (abusive devices): ${tally.abusive429}`);
   console.log(`unexpected: abusive non-429 ${tally.abusiveOther}, other devices non-2xx ${tally.legitBad.length} ${JSON.stringify(tally.legitBad.slice(0, 5))}`);
   console.log(`autocannon errors ${result.errors}, timeouts ${result.timeouts}, non2xx ${result.non2xx}`);
@@ -156,6 +180,7 @@ async function main(): Promise<number> {
   if (tally.legitBad.length || tally.abusiveOther) failures.push("unexpected non-2xx responses");
   if (result.errors || result.timeouts) failures.push("connection errors or timeouts");
   if (total < RATE * DURATION_S * 0.95) failures.push(`only ${total} requests were served of ${RATE * DURATION_S}`);
+  if (tally.matchedBig < total * 0.5) failures.push(`only ${tally.matchedBig} requests ran match() on the large question`);
   if (tally.abusive429 === 0) failures.push("the abusive devices were never rate limited");
   console.log(failures.length ? `FAIL: ${failures.join("; ")}` : "PASS");
   return failures.length ? 1 : 0;

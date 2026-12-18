@@ -64,16 +64,16 @@ npm run loadtest -- --no-seed      # prints p50/p95/p99, rps, error counts, then
 cd game
 cp .env.example .env     # fill in every value; generate secrets with: openssl rand -hex 32
 docker compose up --build -d
-curl localhost:3000/api/day
+curl -k https://localhost/api/day   # or https://$SITE_ADDRESS/api/day
 ```
 
-Services: `app` (port 3000, runs migrations on start, then the standalone Next.js server), `sidecar` (internal only), `db` (postgres:17 with the `dbdata` volume). Put a reverse proxy in front of `app`.
+Services: `proxy` (Caddy on ports 80/443, the only public entry; set `SITE_ADDRESS` to your domain), `app` (port 3000 inside the network only, runs migrations on start, then the standalone Next.js server), `sidecar` (internal only), `db` (postgres:17 with the `dbdata` volume). The app port is deliberately not published: reaching it directly would let anyone spoof `X-Forwarded-For`. `POSTGRES_PASSWORD` goes into a URL, so use hex.
 
 > Status of this setup: the Dockerfiles and compose file were written but **not built or run** in the environment the MVP was developed in (no Docker daemon). What was verified instead: `next build`, then the standalone output laid out exactly as the image lays it out (`app/server.js`, `static`, `drizzle`, the bundled `migrate.cjs`, `shared/probes.ru.txt`) and started through `docker-entrypoint.sh` against PostgreSQL 16 and a uvicorn sidecar, with an editor import and approve and a full player round working. Run `docker compose up --build` once and the checks above before launch.
 
 ## Production notes
 
-- **Reverse proxy.** It must overwrite `X-Forwarded-For` with the real client address (not append to it) and cap the request body size. The per-IP rate limits trust the first entry of that header, so a proxy that passes a client-supplied value lets anyone dodge them. Examples: `deploy/Caddyfile`, `deploy/nginx.conf.example`.
+- **Reverse proxy.** It must overwrite `X-Forwarded-For` with the real client address (not append to it) and cap the request body size. The per-IP rate limits trust the first entry of that header, so a proxy that passes a client-supplied value lets anyone dodge them. The compose file already does this with Caddy (`deploy/Caddyfile`); `deploy/nginx.conf.example` is the nginx equivalent. If you run the app without compose, bind it to 127.0.0.1 behind the proxy.
 - **Secrets.** Use long random values for `EDITOR_PASSWORD`, `RECEIPT_SECRET` and `IP_SALT`: `openssl rand -hex 32`. In production the app throws when either of the last two is missing. With no `EDITOR_PASSWORD` the editor login always fails. Changing `RECEIPT_SECRET` invalidates receipts and open tokens in flight.
 - **Privacy page.** `/privacy` has a placeholder for the operator's name and contact in `src/brand/brand.ts` (`t.privacy.operatorPlaceholder`). Fill it in before launch.
 - **Drafting tools** (`tools/draft.py`, `tools/wikidata_import.py`) are not part of the deployment: run them on a workstation and upload the JSON in the editor. Real Wikidata imports need `query.wikidata.org` and `wikimedia.org` reachable.

@@ -1,10 +1,11 @@
-# Example reverse proxy for the app (Caddy 2). Replace the domain; Caddy gets the TLS certificate itself.
+# Reverse proxy used by docker-compose.yml (Caddy 2). Set SITE_ADDRESS in .env to your domain; Caddy gets the
+# TLS certificate itself. SITE_ADDRESS defaults to localhost (self-signed certificate) for a local trial.
 #
 # Two things the app relies on:
 #  1. X-Forwarded-For must be OVERWRITTEN with the real client address, never appended to. The per-IP rate
 #     limits use its first entry, so a client-supplied header would let anyone dodge them.
 #  2. The request body must be capped. The app rejects bodies over 20 KB, but cut them off earlier.
-example.com {
+{$SITE_ADDRESS:localhost} {
 	encode zstd gzip
 
 	request_body {

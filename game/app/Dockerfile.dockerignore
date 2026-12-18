@@ -1,6 +1,16 @@
-node_modules
-.next
-test-results
-tsconfig.tsbuildinfo
-.env*
-e2e
+# Build context is game/, so patterns need **/ to reach game/app/...
+**/node_modules
+**/.next
+**/test-results
+**/tsconfig.tsbuildinfo
+**/.env
+**/.env.*
+!**/.env.example
+**/.git
+**/e2e
+**/__pycache__
+**/.venv
+sidecar
+tools
+docs
+deploy
