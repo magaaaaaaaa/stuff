@@ -223,3 +223,21 @@ def test_unstamped_or_old_version_draft_is_redrafted_and_stamp_stripped(tmp_path
         pack.main([tsv(tmp_path, "filter\tАльфа\n"), str(out), "--expand", "0"])
         assert route.call_count == before + 1
         d = json.loads(f.read_text(encoding="utf-8"))
+
+
+def test_merge_only_makes_no_requests_and_reports_missing(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("GEMINI_MODEL")
+    monkeypatch.delenv("GEMINI_API_KEY")
+    out = tmp_path / "o"
+    (out / "drafts").mkdir(parents=True)
+    body = {"version": 1, "questions": [{"text": "Альфа", "type": "filter", "answers": [
+        {"text": "А1", "level": "obvious"}, {"text": "А2", "level": "gem", "note": "n"}]}]}
+    stamped = {**body, "idea": "Альфа", "ideaType": "filter", "expandVer": pack.draft.EXPAND_VERSION}
+    (out / "drafts" / "001.json").write_text(json.dumps(stamped, ensure_ascii=False), encoding="utf-8")
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.post(URL)
+        code = pack.main([tsv(tmp_path, "filter\tАльфа\nfilter\tБета\n"), str(out), "--merge-only"])
+    assert code == 1
+    assert not route.called
+    assert json.loads((out / "pack.json").read_text(encoding="utf-8"))["questions"] == body["questions"]
+    assert "no draft file" in capsys.readouterr().out

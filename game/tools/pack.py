@@ -1,6 +1,7 @@
 """Draft a whole pack of questions from a TSV of ideas, in parallel and resumable.
 
     GEMINI_MODEL=... GEMINI_API_KEY=... python pack.py ideas.tsv out/ [--jobs 4] [--expand 2]
+    python pack.py ideas.tsv out/ --merge-only   # no API calls: validate and merge drafts written by hand or by another drafter
 
 IDEAS_TSV has lines `type<TAB>idea[<TAB>expand]` (an optional 0..5 overrides --expand for that idea; blank lines and lines starting with # are skipped). Each idea is drafted into
 OUT_DIR/drafts/NNN.json (NNN = 1-based index among the ideas; existing files are skipped), then all of them are
@@ -84,11 +85,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("out_dir")
     p.add_argument("--jobs", type=int, default=4)
     p.add_argument("--expand", type=int, default=2, help=f"0..{draft.MAX_EXPAND}, as in draft.py")
+    p.add_argument("--merge-only", action="store_true", help="draft nothing; ideas without a valid draft file are reported as failed")
     args = p.parse_args(argv)
 
     model, key = os.environ.get("GEMINI_MODEL"), os.environ.get("GEMINI_API_KEY")
     for name, value in (("GEMINI_MODEL", model), ("GEMINI_API_KEY", key)):
-        if not value:
+        if not value and not args.merge_only:
             print(f"error: environment variable {name} is required", file=sys.stderr)
             return 2
     if args.jobs < 1 or not 0 <= args.expand <= draft.MAX_EXPAND:
@@ -112,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
         qtype, idea, override = ideas[i]
         if load_existing(files[i], qtype, idea, override) is not None:
             return None
+        if args.merge_only:
+            return "missing, stale or invalid draft file" if files[i].exists() else "no draft file"
         if files[i].exists():
             print(f"{files[i].name}: stale or unreadable, redrafting", file=sys.stderr)
         try:
