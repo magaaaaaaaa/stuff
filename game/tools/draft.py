@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 import httpx
@@ -101,7 +102,7 @@ def draft(client: httpx.Client, model: str, key: str, task: str, history: list[d
 
 def norm_key(s: str) -> str:
     """Matching key for deduplication: lowercase, ё->е, no punctuation or spaces."""
-    return re.sub(r"[\W_]+", "", s.lower().replace("ё", "е"))
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFC", s).lower().replace("ё", "е"))
 
 
 def _answer_keys(a: dict) -> list[str]:
@@ -215,6 +216,11 @@ def main(argv: list[str] | None = None) -> int:
         print("error: --ideas must be between 1 and 50", file=sys.stderr)
         return 2
 
+    if args.idea is not None:
+        args.idea = args.idea.strip()
+        if not args.idea:
+            print("error: --idea must not be empty", file=sys.stderr)
+            return 2
     if not 0 <= args.expand <= MAX_EXPAND:
         print(f"error: --expand must be between 0 and {MAX_EXPAND}", file=sys.stderr)
         return 2

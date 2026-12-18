@@ -26,6 +26,7 @@ def doc_for(request):
 
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
+    monkeypatch.setattr(pack, "RETRY_DELAY", 0)
     monkeypatch.setenv("GEMINI_MODEL", "test-model")
     monkeypatch.setenv("GEMINI_API_KEY", "dummy")
 
@@ -55,7 +56,7 @@ def test_builds_pack_in_order(tmp_path, capsys):
 def test_resumes_and_skips_existing(tmp_path):
     out = tmp_path / "out"
     (out / "drafts").mkdir(parents=True)
-    existing = {"version": 1, "questions": [{"text": "Бета", "type": "filter", "answers": [{"text": "Старый", "level": "gem", "note": "n"}]}]}
+    existing = {"idea": "Бета", "ideaType": "filter", "version": 1, "questions": [{"text": "Бета", "type": "filter", "answers": [{"text": "Старый", "level": "gem", "note": "n"}]}]}
     (out / "drafts" / "002.json").write_text(json.dumps(existing, ensure_ascii=False), encoding="utf-8")
     route = respx.post(URL).mock(side_effect=doc_for)
     assert pack.main([tsv(tmp_path, IDEAS), str(out), "--expand", "0"]) == 0
@@ -107,3 +108,48 @@ def test_summary_table_has_counts(tmp_path, capsys):
 def test_bad_line_is_an_error(tmp_path, capsys):
     assert pack.main([tsv(tmp_path, "nonsense\tx\n"), str(tmp_path / "o")]) == 2
     assert pack.main([tsv(tmp_path, "filter only\n"), str(tmp_path / "o")]) == 2
+
+
+@respx.mock
+def test_pack_json_has_no_idea_fields(tmp_path):
+    respx.post(URL).mock(side_effect=doc_for)
+    out = tmp_path / "out"
+    pack.main([tsv(tmp_path, "filter\tАльфа\n"), str(out), "--expand", "0"])
+    assert json.loads((out / "drafts" / "001.json").read_text(encoding="utf-8"))["idea"] == "Альфа"
+    assert set(json.loads((out / "pack.json").read_text(encoding="utf-8"))) == {"version", "questions"}
+
+
+@respx.mock
+@pytest.mark.parametrize("content", ["", "{broken", "[]", '{"version": 1, "questions": []}'])
+def test_corrupt_resumed_file_is_redrafted(tmp_path, content):
+    out = tmp_path / "out"
+    (out / "drafts").mkdir(parents=True)
+    (out / "drafts" / "001.json").write_text(content, encoding="utf-8")
+    route = respx.post(URL).mock(side_effect=doc_for)
+    assert pack.main([tsv(tmp_path, "filter\tАльфа\n"), str(out), "--expand", "0"]) == 0
+    assert route.call_count == 1
+    assert [q["text"] for q in json.loads((out / "pack.json").read_text(encoding="utf-8"))["questions"]] == ["Альфа"]
+
+
+@respx.mock
+def test_corrupt_file_and_failing_api_reports_failure_not_crash(tmp_path, capsys):
+    out = tmp_path / "out"
+    (out / "drafts").mkdir(parents=True)
+    (out / "drafts" / "001.json").write_text("{broken", encoding="utf-8")
+    respx.post(URL).mock(return_value=httpx.Response(500, text="x"))
+    assert pack.main([tsv(tmp_path, "filter\tАльфа\n"), str(out), "--expand", "0"]) == 1
+    assert "FAILED 1 of 1" in capsys.readouterr().out
+
+
+@respx.mock
+def test_changed_idea_is_redrafted(tmp_path):
+    out = tmp_path / "out"
+    route = respx.post(URL).mock(side_effect=doc_for)
+    pack.main([tsv(tmp_path, "filter\tАльфа\n"), str(out), "--expand", "0"])
+    assert route.call_count == 1
+    assert pack.main([tsv(tmp_path, "filter\tДельта\n"), str(out), "--expand", "0"]) == 0
+    assert route.call_count == 2
+    assert json.loads((out / "pack.json").read_text(encoding="utf-8"))["questions"][0]["text"] == "Дельта"
+    # an unchanged rerun makes no calls
+    pack.main([tsv(tmp_path, "filter\tДельта\n"), str(out), "--expand", "0"])
+    assert route.call_count == 2

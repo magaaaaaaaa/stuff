@@ -182,3 +182,16 @@ def test_task_tells_model_to_keep_idea_verbatim(tmp_path):
 
 def test_norm_key():
     assert draft.norm_key("Ёж-Ёжик, ёлка!") == "ежежикелка"
+
+
+def test_norm_key_unicode_forms():
+    assert draft.norm_key("Её") == draft.norm_key("е\u0308е\u0308")  # NFD ё equals NFC ё equals е
+    assert draft.norm_key("и\u0306") == draft.norm_key("й") != draft.norm_key("и")
+
+
+@respx.mock
+def test_idea_is_stripped(tmp_path):
+    respx.post(URL).mock(return_value=reply(BASE))
+    out = tmp_path / "o.json"
+    assert draft.main(["--idea", f"  {IDEA}  ", "--type", "property", "--expand", "0", "--out", str(out)]) == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["questions"][0]["text"] == IDEA

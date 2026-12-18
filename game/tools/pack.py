@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -34,6 +35,21 @@ def read_ideas(path: Path) -> list[tuple[str, str]]:
     return ideas
 
 
+RETRY_DELAY = 3.0
+
+
+def load_existing(path: Path, qtype: str, idea: str) -> dict | None:
+    """A previous draft for exactly this idea, or None (missing, unreadable, invalid or from another idea)."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if doc.get("idea") != idea or doc.get("ideaType") != qtype:
+            return None
+        body = {k: v for k, v in doc.items() if k not in ("idea", "ideaType")}
+        return body if not validate(body) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def draft_one(model: str, key: str, qtype: str, idea: str, expand: int) -> dict:
     """One idea, with one retry on failure."""
     last: Exception | None = None
@@ -44,6 +60,8 @@ def draft_one(model: str, key: str, qtype: str, idea: str, expand: int) -> dict:
         except Exception as e:  # a bad idea must not stop the pack
             last = e
             print(f"«{idea}»: attempt {attempt} failed: {e}", file=sys.stderr)
+            if attempt == 1:
+                time.sleep(RETRY_DELAY)
     raise last  # type: ignore[misc]
 
 
@@ -85,14 +103,17 @@ def main(argv: list[str] | None = None) -> int:
     files = [drafts / f"{i:03d}.json" for i in range(1, len(ideas) + 1)]
 
     def work(i: int) -> str | None:
-        if files[i].exists():
-            return None
         qtype, idea = ideas[i]
+        if load_existing(files[i], qtype, idea) is not None:
+            return None
+        if files[i].exists():
+            print(f"{files[i].name}: stale or unreadable, redrafting", file=sys.stderr)
         try:
             doc = draft_one(model, key, qtype, idea, args.expand)
         except Exception as e:
             return str(e)
         tmp = files[i].with_suffix(".tmp")
+        doc = {**doc, "idea": idea, "ideaType": qtype}  # stripped again when the pack is merged
         tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         tmp.replace(files[i])
         return None
@@ -103,10 +124,10 @@ def main(argv: list[str] | None = None) -> int:
     questions, failed = [], []
     print(f"{'#':>3}  {'answers':>7}  levels / warnings")
     for i, (qtype, idea) in enumerate(ideas):
-        if not files[i].exists():
-            failed.append((i + 1, idea, errors[i] or "no draft file"))
+        doc = load_existing(files[i], qtype, idea)
+        if doc is None:
+            failed.append((i + 1, idea, errors[i] or "no valid draft file"))
             continue
-        doc = json.loads(files[i].read_text(encoding="utf-8"))
         questions.extend(doc["questions"])
         warns = quality_warnings(doc)
         print(f"{i + 1:>3}  {len(doc['questions'][0]['answers']):>7}  {counts(doc)}" + (f"  warnings: {'; '.join(warns)}" if warns else ""))
