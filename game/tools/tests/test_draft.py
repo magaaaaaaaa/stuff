@@ -58,7 +58,7 @@ def test_writes_valid_file(tmp_path):
 def test_retries_once_on_invalid_output(tmp_path):
     route = respx.post(URL).mock(side_effect=[reply(BAD), reply(GOOD)])
     out = tmp_path / "o.json"
-    assert draft.main(["--idea", "x", "--type", "filter", "--out", str(out)]) == 0
+    assert draft.main(["--idea", "x", "--type", "filter", "--expand", "0", "--out", str(out)]) == 0
     assert route.call_count == 2
     assert "gem" in json.loads(route.calls[1].request.content)["contents"][-1]["parts"][0]["text"]
 

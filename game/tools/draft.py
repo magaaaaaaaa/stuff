@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -25,9 +26,17 @@ class DraftError(Exception):
     pass
 
 
+MAX_EXPAND = 5
+MIN_NEW_ANSWERS = 5  # a follow-up turn adding fewer new answers than this ends expansion
+
+
 def build_task(idea: str | None, ideas: int | None, qtype: str) -> str:
     if idea:
-        return f"Составь один вопрос типа `{qtype}` по идее: «{idea}». Верни его в `questions` (один элемент)."
+        return (
+            f"Составь один вопрос типа `{qtype}` по идее: «{idea}». Верни его в `questions` (один элемент). "
+            f"Поле `text` должно начинаться с текста идеи дословно, без перефразирования; "
+            f"разрешено только добавить в конце уточнение в круглых скобках."
+        )
     return (
         f"Придумай {ideas} разных вопросов типа `{qtype}` на разные темы и для каждого составь список ответов. "
         f"Верни их в `questions` ({ideas} элементов)."
@@ -60,8 +69,12 @@ def generate(client: httpx.Client, model: str, key: str, contents: list[dict], s
         raise DraftError(f"Gemini response had no text candidate: {resp.text[:500]}") from e
 
 
-def draft(client: httpx.Client, model: str, key: str, task: str) -> dict:
-    """Ask for a draft, validate it, and retry once with the errors spelled out."""
+def draft(client: httpx.Client, model: str, key: str, task: str, history: list[dict] | None = None) -> dict:
+    """Ask for a draft, validate it, and retry once with the errors spelled out.
+
+    If `history` is given it receives the conversation up to and including the accepted reply,
+    so that follow-up turns can continue it.
+    """
     system = PROMPT_PATH.read_text(encoding="utf-8")
     contents = [{"role": "user", "parts": [{"text": task}]}]
     errors: list[str] = []
@@ -75,6 +88,8 @@ def draft(client: httpx.Client, model: str, key: str, task: str) -> dict:
         except json.JSONDecodeError as e:
             doc, errors = None, [f"not valid JSON: {e}"]
         if not errors:
+            if history is not None:
+                history[:] = contents + [{"role": "model", "parts": [{"text": text}]}]
             return doc
         print(f"attempt {attempt + 1}: draft rejected ({len(errors)} errors): {errors[:3]}", file=sys.stderr)
         contents += [
@@ -84,6 +99,103 @@ def draft(client: httpx.Client, model: str, key: str, task: str) -> dict:
     raise DraftError("draft still invalid after retry: " + "; ".join(errors[:5]))
 
 
+def norm_key(s: str) -> str:
+    """Matching key for deduplication: lowercase, ё->е, no punctuation or spaces."""
+    return re.sub(r"[\W_]+", "", s.lower().replace("ё", "е"))
+
+
+def _answer_keys(a: dict) -> list[str]:
+    return [k for k in (norm_key(t) for t in [a["text"], *a.get("aliases", [])]) if k]
+
+
+def merge_answers(existing: list[dict], new: list[dict]) -> list[dict]:
+    """New answers that do not collide (canonical text or alias) with `existing` or with each other.
+
+    They keep their level, except `gem` becomes `rare` (the original gem stays the only one);
+    no level means `deep`.
+    """
+    seen = {k for a in existing for k in _answer_keys(a)}
+    added = []
+    for a in new:
+        keys = _answer_keys(a)
+        if not keys or any(k in seen for k in keys):
+            continue
+        seen.update(keys)
+        a = dict(a)
+        a["level"] = "rare" if a.get("level") == "gem" else a.get("level", "deep")
+        added.append(a)
+    return added
+
+
+def expansion_request(texts: list[str]) -> str:
+    return (
+        "Список ответов неполный: любой верный ответ, которого нет в списке, игрок не получит. "
+        "Добавь ещё не менее 60 верных ответов на тот же вопрос, которых ещё НЕТ в списке ниже "
+        "(с учётом другого написания, формы и «е»/«ё»). Верни тот же JSON: один вопрос с тем же текстом "
+        "и в `answers` только новые ответы, уровни по тем же правилам. Уже названные:\n"
+        + "; ".join(texts)
+    )
+
+
+def expand(client: httpx.Client, model: str, key: str, doc: dict, history: list[dict], rounds: int) -> dict:
+    """Run up to `rounds` follow-up turns asking for more answers; never loses the base draft."""
+    system = PROMPT_PATH.read_text(encoding="utf-8")
+    contents = list(history)
+    question = doc["questions"][0]
+    for n in range(1, rounds + 1):
+        contents.append({"role": "user", "parts": [{"text": expansion_request([a["text"] for a in question["answers"]])}]})
+        try:
+            text = generate(client, model, key, contents, system)
+            reply = json.loads(text)
+            new = reply["questions"][0]["answers"]
+            if not isinstance(new, list) or not all(isinstance(a, dict) and isinstance(a.get("text"), str) for a in new):
+                raise ValueError("answers must be a list of objects with text")
+            merged = {"version": 1, "questions": [{**question, "answers": question["answers"] + merge_answers(question["answers"], new)}]}
+            errors = validate(merged)
+            if errors:
+                raise ValueError("; ".join(errors[:3]))
+        except (DraftError, ValueError, KeyError, IndexError, TypeError) as e:  # JSONDecodeError is a ValueError
+            print(f"expansion {n}: failed, keeping {len(question['answers'])} answers: {e}", file=sys.stderr)
+            break
+        added = len(merged["questions"][0]["answers"]) - len(question["answers"])
+        question = merged["questions"][0]
+        print(f"expansion {n}: +{added} answers (total {len(question['answers'])})", file=sys.stderr)
+        contents.append({"role": "model", "parts": [{"text": text}]})
+        if added < MIN_NEW_ANSWERS:
+            break
+    return {**doc, "questions": [question, *doc["questions"][1:]]}
+
+
+_CLARIFIER = re.compile(r"\s*(\([^()]*\))\s*$")
+
+
+def enforce_idea_text(doc: dict, idea: str) -> dict:
+    """The question text must start with the idea exactly as given; otherwise it is replaced."""
+    for q in doc["questions"]:
+        if q["text"].startswith(idea):
+            continue
+        new = idea
+        m = _CLARIFIER.search(q["text"])
+        if m and "(" not in idea and ")" not in idea:
+            new = f"{idea} {m.group(1)}"
+        print(f"warning: question text «{q['text']}» replaced with «{new}»", file=sys.stderr)
+        q["text"] = new
+    return doc
+
+
+def draft_idea(client: httpx.Client, model: str, key: str, idea: str, qtype: str, expand_rounds: int = 2) -> dict:
+    """Draft one question from an idea: verbatim text, then answer-list expansion."""
+    history: list[dict] = []
+    doc = draft(client, model, key, build_task(idea, None, qtype), history)
+    doc = enforce_idea_text(doc, idea)
+    if expand_rounds > 0:
+        doc = expand(client, model, key, doc, history, expand_rounds)
+    errors = validate(doc)
+    if errors:
+        raise DraftError("merged draft invalid: " + "; ".join(errors[:5]))
+    return doc
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = p.add_mutually_exclusive_group(required=True)
@@ -91,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--ideas", type=int, help="ask the model for N question ideas of --type")
     p.add_argument("--type", required=True, choices=TYPES)
     p.add_argument("--out", required=True, help="output JSON path")
+    p.add_argument("--expand", type=int, default=2, help=f"follow-up turns asking for more answers, 0..{MAX_EXPAND} (default 2; --idea only)")
     args = p.parse_args(argv)
 
     model, key = os.environ.get("GEMINI_MODEL"), os.environ.get("GEMINI_API_KEY")
@@ -102,9 +215,16 @@ def main(argv: list[str] | None = None) -> int:
         print("error: --ideas must be between 1 and 50", file=sys.stderr)
         return 2
 
+    if not 0 <= args.expand <= MAX_EXPAND:
+        print(f"error: --expand must be between 0 and {MAX_EXPAND}", file=sys.stderr)
+        return 2
+
     try:
         with httpx.Client() as client:
-            doc = draft(client, model, key, build_task(args.idea, args.ideas, args.type))
+            if args.idea:
+                doc = draft_idea(client, model, key, args.idea, args.type, args.expand)
+            else:
+                doc = draft(client, model, key, build_task(None, args.ideas, args.type))
     except DraftError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

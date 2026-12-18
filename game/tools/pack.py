@@ -1,0 +1,131 @@
+"""Draft a whole pack of questions from a TSV of ideas, in parallel and resumable.
+
+    GEMINI_MODEL=... GEMINI_API_KEY=... python pack.py ideas.tsv out/ [--jobs 4] [--expand 2]
+
+IDEAS_TSV has lines `type<TAB>idea` (blank lines and lines starting with # are skipped). Each idea is drafted into
+OUT_DIR/drafts/NNN.json (NNN = 1-based index among the ideas; existing files are skipped), then all of them are
+merged in order into OUT_DIR/pack.json. Exit code 1 if any idea failed.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import httpx
+
+import draft
+from draft_schema import quality_warnings, validate
+
+
+def read_ideas(path: Path) -> list[tuple[str, str]]:
+    ideas = []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        qtype, sep, idea = line.partition("\t")
+        qtype, idea = qtype.strip(), idea.strip()
+        if not sep or not idea or qtype not in draft.TYPES:
+            raise ValueError(f"{path}:{n}: expected `type<TAB>idea` with type one of {', '.join(draft.TYPES)}")
+        ideas.append((qtype, idea))
+    return ideas
+
+
+def draft_one(model: str, key: str, qtype: str, idea: str, expand: int) -> dict:
+    """One idea, with one retry on failure."""
+    last: Exception | None = None
+    for attempt in (1, 2):
+        try:
+            with httpx.Client() as client:
+                return draft.draft_idea(client, model, key, idea, qtype, expand)
+        except Exception as e:  # a bad idea must not stop the pack
+            last = e
+            print(f"«{idea}»: attempt {attempt} failed: {e}", file=sys.stderr)
+    raise last  # type: ignore[misc]
+
+
+def counts(doc: dict) -> dict:
+    c: dict = {}
+    for a in doc["questions"][0]["answers"]:
+        c[a.get("level", "deep")] = c.get(a.get("level", "deep"), 0) + 1
+    return c
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("ideas_tsv")
+    p.add_argument("out_dir")
+    p.add_argument("--jobs", type=int, default=4)
+    p.add_argument("--expand", type=int, default=2, help=f"0..{draft.MAX_EXPAND}, as in draft.py")
+    args = p.parse_args(argv)
+
+    model, key = os.environ.get("GEMINI_MODEL"), os.environ.get("GEMINI_API_KEY")
+    for name, value in (("GEMINI_MODEL", model), ("GEMINI_API_KEY", key)):
+        if not value:
+            print(f"error: environment variable {name} is required", file=sys.stderr)
+            return 2
+    if args.jobs < 1 or not 0 <= args.expand <= draft.MAX_EXPAND:
+        print(f"error: --jobs must be >= 1 and --expand between 0 and {draft.MAX_EXPAND}", file=sys.stderr)
+        return 2
+    try:
+        ideas = read_ideas(Path(args.ideas_tsv))
+    except (OSError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    if not ideas:
+        print("error: no ideas in the file", file=sys.stderr)
+        return 2
+
+    out = Path(args.out_dir)
+    drafts = out / "drafts"
+    drafts.mkdir(parents=True, exist_ok=True)
+    files = [drafts / f"{i:03d}.json" for i in range(1, len(ideas) + 1)]
+
+    def work(i: int) -> str | None:
+        if files[i].exists():
+            return None
+        qtype, idea = ideas[i]
+        try:
+            doc = draft_one(model, key, qtype, idea, args.expand)
+        except Exception as e:
+            return str(e)
+        tmp = files[i].with_suffix(".tmp")
+        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(files[i])
+        return None
+
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        errors = list(pool.map(work, range(len(ideas))))
+
+    questions, failed = [], []
+    print(f"{'#':>3}  {'answers':>7}  levels / warnings")
+    for i, (qtype, idea) in enumerate(ideas):
+        if not files[i].exists():
+            failed.append((i + 1, idea, errors[i] or "no draft file"))
+            continue
+        doc = json.loads(files[i].read_text(encoding="utf-8"))
+        questions.extend(doc["questions"])
+        warns = quality_warnings(doc)
+        print(f"{i + 1:>3}  {len(doc['questions'][0]['answers']):>7}  {counts(doc)}" + (f"  warnings: {'; '.join(warns)}" if warns else ""))
+
+    pack = {"version": 1, "questions": questions}
+    if questions:
+        bad = validate(pack)
+        if bad:
+            print(f"error: merged pack is invalid: {bad[:5]}", file=sys.stderr)
+            return 1
+        (out / "pack.json").write_text(json.dumps(pack, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"wrote {out / 'pack.json'}: {len(questions)} questions")
+    if failed:
+        print(f"FAILED {len(failed)} of {len(ideas)}:")
+        for n, idea, err in failed:
+            print(f"  {n:>3}  «{idea}»: {err}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
