@@ -4,17 +4,32 @@
 # Two things the app relies on:
 #  1. X-Forwarded-For must be OVERWRITTEN with the real client address, never appended to. The per-IP rate
 #     limits use its first entry, so a client-supplied header would let anyone dodge them.
-#  2. The request body must be capped. The app rejects bodies over 20 KB, but cut them off earlier.
+#  2. The request body must be capped. Player routes carry tiny bodies (the app rejects over 20 KB), so they
+#     are cut off at 64 KB. Only /api/editor/* (answer lists, imports) may be large: 6 MB, just over the
+#     app's own 5,000,000-character editor limit.
 {$SITE_ADDRESS:localhost} {
 	encode zstd gzip
 
-	request_body {
-		max_size 64KB
+	@editor path /api/editor/*
+
+	handle @editor {
+		request_body {
+			max_size 6MB
+		}
+		reverse_proxy app:3000 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+		}
 	}
 
-	reverse_proxy app:3000 {
-		# `header_up X-Forwarded-For {remote_host}` replaces whatever the client sent.
-		header_up X-Forwarded-For {remote_host}
-		header_up X-Real-IP {remote_host}
+	handle {
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy app:3000 {
+			# `header_up X-Forwarded-For {remote_host}` replaces whatever the client sent.
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+		}
 	}
 }
