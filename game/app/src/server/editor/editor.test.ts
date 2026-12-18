@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { setDb, type Db } from "@/db/client";
-import { answers, daySlots, questions, reports, suggestions } from "@/db/schema";
+import { answers, daySlots, questions, questionVersions, reports, suggestions } from "@/db/schema";
 import { makeTestDb } from "@/db/testdb";
 import { normalize } from "@/lib/match/normalize";
 import type { Level } from "@/lib/scoring";
@@ -299,6 +299,65 @@ describe("saveQuestion", () => {
     expect(after.answers.every((a) => !q.answers.some((o) => o.id === a.id))).toBe(true);
     expect(after.answers.map((a) => a.canonical)).toEqual(q.answers.map((a) => a.canonical + "я"));
     expect(after.status).toBe("draft");
+  });
+});
+
+describe("saving an unchanged approved question (I3)", () => {
+  it("creates no version, keeps the status, does not repoint days or invalidate caches", async () => {
+    const id = await makeQuestion();
+    await approveQuestion(id, { now: TODAY2 });
+    const v1 = await versionOf(id);
+    await db.insert(daySlots).values([
+      { day: 3, slot: 2, versionId: v1 },
+      { day: 0, slot: 2, versionId: v1 },
+    ]);
+    const before = (await getQuestion(id))!;
+    const versionsBefore = await db.select().from(questionVersions).where(eq(questionVersions.questionId, id));
+    const first = (await getDay(3))!.find((x) => x.slot === 2)!;
+
+    // The same content, answers in another order, ids dropped on a few: still unchanged.
+    const input = {
+      text: before.text,
+      type: before.type,
+      limitText: before.limitText,
+      sourceNotes: before.sourceNotes,
+      answers: [...before.answers].reverse().map((a, i) => (i % 2 ? { ...a, id: undefined } : a)),
+    };
+    expect(await saveQuestion(id, input as any)).toBe(true);
+
+    const after = (await getQuestion(id))!;
+    expect(after.status).toBe("approved");
+    expect(after.version!.id).toBe(before.version!.id);
+    expect(after.answers.map((a) => a.id)).toEqual(before.answers.map((a) => a.id));
+    expect(await db.select().from(questionVersions).where(eq(questionVersions.questionId, id))).toHaveLength(versionsBefore.length);
+    const slots = await db.select().from(daySlots).where(eq(daySlots.versionId, v1));
+    expect(slots.map((s) => s.day).sort()).toEqual([0, 3]);
+    expect((await getDay(3))!.find((x) => x.slot === 2)).toBe(first); // same cached object: nothing was invalidated
+
+    // Approve right after is a no-op too.
+    expect((await approveQuestion(id, { now: TODAY2 })).ok).toBe(true);
+    expect((await getQuestion(id))!.version!.id).toBe(before.version!.id);
+  });
+
+  it("a real change still copies on write and drops to draft", async () => {
+    const id = await makeQuestion();
+    await approveQuestion(id, { now: TODAY2 });
+    const q = (await getQuestion(id))!;
+    for (const change of [
+      { text: q.text + "?" },
+      { limitText: "до 10" },
+      { sourceNotes: "источник" },
+      { answers: q.answers.map((a, i) => (i === 0 ? { ...a, aliases: [...a.aliases, "новый"] } : a)) },
+      { answers: q.answers.slice(1) },
+    ]) {
+      const fresh = (await getQuestion(id))!;
+      if (fresh.status === "draft") await approveQuestion(id, { now: TODAY2 });
+      const cur = (await getQuestion(id))!;
+      await saveQuestion(id, { text: cur.text, type: cur.type, limitText: cur.limitText, sourceNotes: cur.sourceNotes, answers: cur.answers, ...change } as any);
+      const after = (await getQuestion(id))!;
+      expect(after.version!.id).not.toBe(cur.version!.id);
+      expect(after.status).toBe("draft");
+    }
   });
 });
 

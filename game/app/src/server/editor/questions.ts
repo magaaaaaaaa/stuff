@@ -78,6 +78,29 @@ export async function getQuestion(id: number, db: Db | Tx = getDb()) {
   };
 }
 
+type Content = {
+  text: string;
+  type: string;
+  limitText?: string | null;
+  sourceNotes?: string | null;
+  answers: { canonical: string; aliases?: string[]; level: string; gemNote?: string | null; surnameAlone?: boolean }[];
+};
+
+/** The saved form of one answer: what `saveQuestion` would store, so it can be compared with what is stored. */
+const answerSig = (a: Content["answers"][number]) =>
+  JSON.stringify([a.canonical, a.aliases ?? [], a.level, a.level === "gem" ? (a.gemNote?.trim() || null) : null, a.surnameAlone ?? false]);
+
+/** True when `input` would store exactly what `stored` already holds (answer order and ids do not matter). */
+function sameContent(stored: Content, input: Content): boolean {
+  return (
+    stored.text === input.text &&
+    stored.type === input.type &&
+    (stored.limitText || null) === (input.limitText || null) &&
+    (stored.sourceNotes || null) === (input.sourceNotes || null) &&
+    JSON.stringify(stored.answers.map(answerSig).sort()) === JSON.stringify(input.answers.map(answerSig).sort())
+  );
+}
+
 /**
  * Replaces the question's working version with the given content. An approved current version is copied
  * first (R14); answer ids the client holds from before the copy are mapped onto the copy's ids.
@@ -85,6 +108,12 @@ export async function getQuestion(id: number, db: Db | Tx = getDb()) {
  */
 export async function saveQuestion(id: number, input: QuestionInput, outer?: Tx): Promise<boolean> {
   const run = async (tx: Tx): Promise<boolean> => {
+    // Saving an approved question with nothing changed (the Approve button always saves first) must not copy it:
+    // a copy would drop the question to draft, repoint day 0 and invalidate the live days for no reason.
+    await tx.select({ id: questions.id }).from(questions).where(eq(questions.id, id)).for("update");
+    const current = await getQuestion(id, tx);
+    if (current?.version?.approved && sameContent(current, input)) return true;
+
     const work = await workingVersion(tx, id);
     if (!work) return false;
     const content = { text: input.text, type: input.type, limitText: input.limitText || null, sourceNotes: input.sourceNotes || null };
